@@ -1,0 +1,21 @@
+{
+  "mcpServers": {
+    "filesystem_example": {
+      "transport": "stdio",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "C:/Project"],
+      "env": {},
+      "keywords": ["파일시스템", "mcp"],
+      "enabled": false
+    },
+    "remote_http_example": {
+      "transport": "http",
+      "url": "https://example.com/mcp",
+      "headers": {
+        "Authorization": "Bearer ${MY_MCP_TOKEN}"
+      },
+      "keywords": ["원격mcp"],
+      "enabled": false
+    }
+  }
+}

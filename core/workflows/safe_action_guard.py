@@ -1,0 +1,210 @@
+"""
+core/workflows/safe_action_guard.py
+[Track 2] 고위험 동작 실행 전 안전 확인 게이트 (Safe Action Confirm Gate)
+- 카카오톡 메시지 발송, 구글 캘린더 일정 삭제 등 외부 영향이나 되돌리기 어려운
+  동작을 실행하기 전에 사용자 확인을 거치도록 결정론적 상태 머신으로 보호합니다.
+"""
+
+import time
+from dataclasses import dataclass
+from typing import Dict, Any, Optional, Tuple
+
+from tools.registry import registry
+
+
+CONFIRM_WORDS = {
+    "응", "어", "예", "네", "그래", "확인", "진행", "진행해", "실행", "실행해",
+    "보내", "보내줘", "전송", "전송해", "삭제", "삭제해", "지워", "지워줘",
+    "ㅇㅇ", "ㅇㅋ", "ok", "yes", "y", "confirm",
+}
+
+CANCEL_WORDS = {
+    "아니", "아니요", "취소", "취소해", "안 해", "안해", "그만", "중지",
+    "보내지 마", "보내지마", "삭제하지 마", "삭제하지마", "ㄴㄴ", "no", "n", "cancel",
+}
+
+
+@dataclass
+class PendingAction:
+    tool_name: str
+    tool_args: Dict[str, Any]
+    preview_text: str
+    created_at: float
+
+
+class SafeActionGuard:
+    """세션별 고위험 보류 작업을 관리하는 결정론적 안전 게이트입니다."""
+
+    TTL_SECONDS = 120.0
+
+    def __init__(self):
+        self._pending: Dict[str, PendingAction] = {}
+
+    def is_high_risk(self, tool_name: str, tool_args: Dict[str, Any]) -> bool:
+        action = str((tool_args or {}).get("action", "")).lower()
+        if tool_name == "pc_controller" and action == "send_kakaotalk_message":
+            return True
+        if tool_name == "email_assistant" and action == "send":
+            return True
+        if tool_name == "github_assistant" and action in ("commit_and_push", "create_issue"):
+            return True
+        if tool_name == "file_organizer" and action == "organize":
+            return True
+        if tool_name == "google_calendar" and action == "delete":
+            return True
+        # [5-8] 외부 MCP 쓰기·전송·삭제 도구, MCP 직접 호출, 플러그인 파일 삭제, 권한 정책 변경
+        if tool_name == "mcp_manager" and action == "call_tool":
+            return True
+        if tool_name.startswith("mcp_") and tool_name != "mcp_manager":
+            from core.permissions import classify_tool_risk
+            if classify_tool_risk(tool_name, tool_args) == "high_risk":
+                return True
+        if tool_name == "plugin_manager" and action == "remove_scaffold":
+            return True
+        if tool_name == "permission_policy" and action in ("set_policy", "reset"):
+            return True
+        # 이미 뽀모도로가 진행 중인데 새 뽀모도로로 덮어쓰려는 경우 확인 게이트 작동
+        if tool_name == "timer_alarm" and action in ("", "set") and str((tool_args or {}).get("mode", "")).lower() == "pomodoro":
+            try:
+                from tools.plugins.timer_tool import get_active_timers
+                if any(str(t.get("id", "")).startswith("pomo-") for t in get_active_timers()):
+                    return True
+            except Exception:
+                pass
+        return False
+
+    def stage_action(self, session_id: str, tool_name: str, tool_args: Dict[str, Any]) -> str:
+        """고위험/덮어쓰기 도구를 즉시 실행하지 않고 보류 큐에 등록한 뒤 확인 안내문을 반환합니다."""
+        action = str(tool_args.get("action", ""))
+        if tool_name == "pc_controller" and action == "send_kakaotalk_message":
+            target = tool_args.get("target", "(대상 미지정)")
+            msg = tool_args.get("message", "")
+            preview = f"카카오톡 메시지 전송\n- 받는 대화방: `{target}`\n- 전송 내용: \"{msg}\""
+        elif tool_name == "email_assistant" and action == "send":
+            acc = tool_args.get("account") or "기본 등록 계정"
+            to_addr = tool_args.get("to", "(수신자 미지정)")
+            subj = tool_args.get("subject", "(제목 없음)")
+            body_preview = str(tool_args.get("body", ""))[:220]
+            preview = (
+                f"이메일 발송\n"
+                f"- 발신 계정: `{acc}`\n"
+                f"- 받는 사람: `{to_addr}`\n"
+                f"- 제목: `{subj}`\n"
+                f"- 본문 미리보기: \"{body_preview}\""
+            )
+        elif tool_name == "github_assistant" and action == "commit_and_push":
+            repo_p = tool_args.get("repo_path") or "기본 프로젝트 폴더 (AI-secretary)"
+            c_msg = tool_args.get("message", "(커밋 메시지 미지정)")
+            preview = (
+                f"Git 커밋 및 GitHub 푸시 (민감파일 자동 검사 포함)\n"
+                f"- 대상 저장소: `{repo_p}`\n"
+                f"- 커밋 메시지: `{c_msg}`"
+            )
+        elif tool_name == "github_assistant" and action == "create_issue":
+            repo_name = tool_args.get("repo") or "현재 origin 저장소"
+            i_title = tool_args.get("title", "(제목 없음)")
+            preview = f"GitHub 이슈 등록\n- 저장소: `{repo_name}`\n- 이슈 제목: `{i_title}`"
+        elif tool_name == "file_organizer" and action == "organize":
+            t_path = tool_args.get("target_path") or "Downloads (다운로드 폴더)"
+            by_date = "날짜+카테고리별 (YYYY-MM/카테고리)" if tool_args.get("by_date") else "카테고리별 (문서_PDF/이미지/압축파일 등)"
+            preview = (
+                f"스마트 폴더 일괄 파일 정리 (실행 후 '파일 정리 되돌려줘'로 복원 가능)\n"
+                f"- 대상 폴더: `{t_path}`\n"
+                f"- 분류 기준: `{by_date}`"
+            )
+        elif tool_name == "google_calendar" and action == "delete":
+            summary = tool_args.get("summary", "(일정 미지정)")
+            preview = f"구글 캘린더 일정 삭제\n- 삭제 대상 키워드: `{summary}`"
+        elif tool_name == "timer_alarm" and str(tool_args.get("mode", "")).lower() == "pomodoro":
+            cur_txt = "진행 중인 뽀모도로"
+            try:
+                from tools.plugins.timer_tool import get_active_timers
+                pomo = next((t for t in get_active_timers() if str(t.get("id", "")).startswith("pomo-")), None)
+                if pomo:
+                    cur_txt = f"{pomo['memo']} (남은 시간: {pomo['remaining_formatted']})"
+            except Exception:
+                pass
+            new_dur = tool_args.get("duration", "")
+            new_brk = tool_args.get("break_minutes", 10)
+            preview = (
+                f"뽀모도로 타이머 교체 확인\n"
+                f"- 현재 진행 중: `{cur_txt}`\n"
+                f"- 새 요청: `{new_dur}` 집중 (휴식 {new_brk}분)"
+            )
+        elif tool_name == "mcp_manager" and action == "call_tool":
+            preview = (
+                f"외부 MCP 도구 직접 호출\n"
+                f"- 서버: `{tool_args.get('server', '(미지정)')}`\n"
+                f"- 도구: `{tool_args.get('tool_name', '(미지정)')}`\n"
+                f"- 인자: `{str(tool_args.get('arguments') or {})[:220]}`"
+            )
+        elif tool_name.startswith("mcp_"):
+            preview = f"외부 MCP 도구 실행 (쓰기·전송·삭제 성격)\n- 도구: `{tool_name}`\n- 인자: `{str(tool_args)[:220]}`"
+        elif tool_name == "plugin_manager" and action == "remove_scaffold":
+            preview = f"스캐폴딩 플러그인 파일 삭제\n- 대상: `tools/plugins/{tool_args.get('tool_name', '?')}_tool.py`"
+        elif tool_name == "permission_policy" and action == "set_policy":
+            preview = (
+                f"접점 권한 정책 변경\n"
+                f"- 접점: `{tool_args.get('surface', '(미지정)')}`\n"
+                f"- 새 등급: `{tool_args.get('tier', '(미지정)')}`"
+            )
+        elif tool_name == "permission_policy" and action == "reset":
+            preview = "접점 권한 정책 전체를 기본값으로 초기화"
+        else:
+            preview = f"{tool_name} ({tool_args})"
+
+        self._pending[session_id] = PendingAction(
+            tool_name=tool_name,
+            tool_args=dict(tool_args),
+            preview_text=preview,
+            created_at=time.time(),
+        )
+        return (
+            f"🛡️ **[안전 확인 게이트]** 외부 영향이 있는 작업이라 실행 전 확인을 요청드립니다.\n\n"
+            f"{preview}\n\n"
+            f"진행하시려면 **'응 / 확인'**을, 취소하시려면 **'취소 / 아니'**라고 말씀해 주십시오."
+        )
+
+    def has_pending(self, session_id: str) -> bool:
+        """이 세션에 승인 대기 중인 작업이 있는지 (매 턴 시작 시 처리·정리되므로 '이번 턴에 보류됨'과 같음)"""
+        return self._get_valid_pending(session_id) is not None
+
+    def _get_valid_pending(self, session_id: str) -> Optional[PendingAction]:
+        pending = self._pending.get(session_id)
+        if not pending:
+            return None
+        if time.time() - pending.created_at > self.TTL_SECONDS:
+            self._pending.pop(session_id, None)
+            return None
+        return pending
+
+    async def handle_confirmation_if_any(self, session_id: str, user_message: str) -> Tuple[bool, str]:
+        """
+        세션에 대기 중인 고위험 작업이 있을 때 사용자의 승인/거절 응답을 처리합니다.
+        Returns:
+            (handled: bool, response_text: str)
+        """
+        pending = self._get_valid_pending(session_id)
+        if not pending:
+            return False, ""
+
+        normalized = (user_message or "").strip().lower().rstrip(".!?~")
+        if normalized in CONFIRM_WORDS:
+            self._pending.pop(session_id, None)
+            result = await registry.execute_tool(pending.tool_name, pending.tool_args)
+            if isinstance(result, dict):
+                msg = result.get("message") or result.get("summary") or str(result)
+            else:
+                msg = str(result)
+            return True, f"*(안전 게이트 승인 완료 → '{pending.tool_name}' 실행)*\n\n요청하신 작업을 완료했습니다.\n{msg}"
+
+        if normalized in CANCEL_WORDS:
+            self._pending.pop(session_id, None)
+            return True, "보류 중이던 작업을 안전하게 취소했습니다."
+
+        # 전혀 다른 대화를 시작하면 오래된 보류 작업을 해제하고 정상 흐름으로 넘김
+        self._pending.pop(session_id, None)
+        return False, ""
+
+
+safe_action_guard = SafeActionGuard()

@@ -1,0 +1,34 @@
+# 피루(Piru) 중앙 두뇌 핵심 라이브러리 목록
+
+# 웹 서버 및 비동기 네트워크 (실시간 웹소켓 통신)
+fastapi>=0.110.0
+uvicorn[standard]>=0.28.0
+
+# 환경변수 로드 및 데이터 검증
+python-dotenv>=1.0.0
+pydantic>=2.6.0
+
+# Gemini AI SDK (텍스트 · 비전 · 네이티브 오디오 STT · PDF 멀티모달)
+google-genai>=0.1.0
+
+# HTTP 클라이언트
+httpx>=0.27.0
+
+# [모바일 웹 푸시 알림] 표준 Web Push(VAPID) 암호화 발송
+pywebpush>=2.0.0
+
+# [보안 시각 지능 & GUI 에이전트] 화면 캡처 및 이미지 처리
+Pillow>=10.0.0
+
+# [일정 지능] 구글 캘린더 OAuth 2.0 연동
+google-api-python-client>=2.100.0
+google-auth-oauthlib>=1.2.0
+
+# [실시간 음성 대화] TTS / 화자 인증 / 마이크 녹음
+edge-tts>=6.1.0
+sounddevice>=0.4.6
+scipy>=1.11.0
+pygame>=2.5.0
+
+# [선택: 완전 오프라인 로컬 STT 폴백이 필요할 때만 설치]
+# faster-whisper>=1.0.0

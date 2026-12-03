@@ -1,0 +1,76 @@
+# Python & Environments (라이브러리/가상환경 제외 -> requirements.txt로 재현)
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+env/
+
+# Secrets & Credentials (절대 커밋 금지)
+.env
+data/credentials.json
+data/token.json
+data/email_accounts.json
+data/mcp_servers.json
+
+# Personal / Biometric / Runtime Data (개인정보 보호)
+data/my_saju.txt
+data/my_2027_fortune.txt
+data/master_profile.json
+data/memory.json
+data/episodic_memory.json
+data/voiceprint.npy
+data/wakeword_templates.npz
+data/wakeword_templates.tmp.npz
+data/galaxy_health.json
+data/timers.json
+data/todos.json
+data/daily_logs.json
+data/study_cards.json
+data/interview_sessions.json
+data/last_file_organize_undo.json
+data/routines.json
+data/window_layouts.json
+data/expenses.json
+data/subscriptions.json
+data/wellness_logs.json
+data/parcels.json
+data/vapid_private.pem
+data/push_subscriptions.json
+data/geofences.json
+data/teleport/
+data/samsung_tv_token.txt
+# 전체 대화 기록 아카이브 (주제 스레드 · 검색용)
+data/conversation_archive.db
+data/conversation_archive.db-wal
+data/conversation_archive.db-shm
+# 개인 지식 금고 (회의록·웹 스크랩·카메라 노트 등 개인 노트 전체)
+data/knowledge/
+data/knowledge_vectors.db
+data/knowledge_vectors.db-wal
+data/knowledge_vectors.db-shm
+# LLM 토큰·비용·Failover 모니터링 DB
+data/llm_telemetry.db
+data/llm_telemetry.db-wal
+data/llm_telemetry.db-shm
+data/calendar_cache.json
+data/calendar_sync_signal.flag
+data/hud_config.json
+data/piru_mode.json
+data/piru_mode.tmp
+data/permission_policy.json
+data/logs/
+data/backups/
+
+# Personal Working Notes & Checklists (구동에 불필요한 개인 작업 문서)
+PROJECT_PLAN.md
+WORK_LOG.txt
+TEST_CHECKLIST.txt
+test_chat.py
+piru-mindmap.html
+AI-secretary/
+
+# Logs & Temp
+*.log
+*.tmp
