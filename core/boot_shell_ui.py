@@ -4,6 +4,7 @@ import asyncio
 import base64
 import html
 import ipaddress
+import json
 import re
 import secrets
 import subprocess
@@ -77,6 +78,19 @@ def render_boot_shell(avatar_available: bool) -> str:
     return (ASSETS / "index.html").read_text(encoding="utf-8").replace(
         "__PIRU_GREETING__", html.escape(f"{settings.USER_CALL_NAME}, 환영합니다. 어떤 모드로 시작할까요?")
     ).replace("__PIRU_AVATAR__", "true" if avatar_available else "false")
+
+
+def _speech_marks(path: Path) -> str:
+    marks = []
+    if path.is_file():
+        for line in path.read_text(encoding="utf-8").splitlines()[:48]:
+            try:
+                item = json.loads(line)
+                if item["type"] == "WordBoundary" and item["duration"] > 0:
+                    marks.append([item["offset"] // 10_000, item["duration"] // 10_000, item["text"][:24]])
+            except (KeyError, TypeError, ValueError):
+                continue
+    return json.dumps(marks, ensure_ascii=True, separators=(",", ":"))
 
 
 def _local_speech(text: str, output: Path) -> bool:
@@ -183,7 +197,8 @@ def create_boot_shell_router(*, preview_key: str | None = None, guard=None, avat
     @router.get("/boot-shell/assets/{name}")
     def asset(name: str, request: Request):
         _require_local(request, sandbox_module=name == "vrm.js")
-        types = {"style.css": "text/css", "shell.js": "text/javascript", "avatar.svg": "image/svg+xml",
+        types = {"style.css": "text/css", "shell.js": "text/javascript", "speech.js": "text/javascript",
+                 "avatar.svg": "image/svg+xml",
                  "avatar-portrait.png": "image/png",
                  "vrm.html": "text/html", "vrm.js": "text/javascript"}
         if name not in types:
@@ -209,13 +224,19 @@ def create_boot_shell_router(*, preview_key: str | None = None, guard=None, avat
 
         with tempfile.TemporaryDirectory(prefix="piru-greeting-") as directory:
             output = Path(directory) / "greeting.mp3"
+            metadata = output.with_suffix(".jsonl")
             text = f"{settings.USER_CALL_NAME}, 환영합니다. 어떤 모드로 시작할까요?"
             try:
-                synthesized = await asyncio.wait_for(PiruTTS().synthesize_to_file(text, output), timeout=3)
+                synthesized = await asyncio.wait_for(
+                    PiruTTS().synthesize_to_file(text, output, metadata_path=metadata), timeout=3,
+                )
             except TimeoutError:
                 synthesized = False
             if synthesized:
-                return Response(await asyncio.to_thread(output.read_bytes), media_type="audio/mpeg", headers=NO_STORE)
+                audio, marks = await asyncio.gather(
+                    asyncio.to_thread(output.read_bytes), asyncio.to_thread(_speech_marks, metadata),
+                )
+                return Response(audio, media_type="audio/mpeg", headers={**NO_STORE, "X-Piru-Speech-Marks": marks})
             wave = output.with_suffix(".wav")
             if await asyncio.to_thread(_local_speech, text, wave):
                 return Response(await asyncio.to_thread(wave.read_bytes), media_type="audio/wav", headers=NO_STORE)

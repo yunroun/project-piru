@@ -25,8 +25,9 @@ let nativeUnavailable = false;
 let browserRecognition;
 let currentAudio;
 let speechActive = false;
-let speechPulse = 0;
-let mouthOpening = 0;
+let speechFrames = [];
+let spokenAt = null;
+let mouthPose = [...PiruSpeech.rest];
 let lastPoseTime = 0;
 let analyser;
 let samples;
@@ -161,16 +162,26 @@ function stopGreeting() {
   analyser = null;
   window.speechSynthesis?.cancel();
   speechActive = false;
-  speechPulse = 0;
+  speechFrames = [];
+  spokenAt = null;
 }
 
 function browserGreeting(done) {
   if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) return done();
-  const utterance = new SpeechSynthesisUtterance(find("greeting").textContent);
+  const text = find("greeting").textContent;
+  const utterance = new SpeechSynthesisUtterance(text);
   utterance.lang = "ko-KR";
   utterance.rate = .93;
-  utterance.onstart = () => { speechPulse = performance.now(); };
-  utterance.onboundary = () => { speechPulse = performance.now(); };
+  utterance.onstart = () => {
+    speechFrames = PiruSpeech.timeline(text, text.length * 120);
+    spokenAt = performance.now();
+  };
+  utterance.onboundary = event => {
+    const word = text.slice(event.charIndex).match(/^[^\s,.!?，。！？]+/u)?.[0];
+    if (!word) return;
+    speechFrames = PiruSpeech.timeline(word, Math.max(110, word.length * 115));
+    spokenAt = performance.now();
+  };
   utterance.onend = done;
   utterance.onerror = done;
   window.speechSynthesis.speak(utterance);
@@ -196,9 +207,21 @@ async function greet(autoListen = false) {
       method: "POST", headers, signal: AbortSignal.timeout(7200)
     });
     if (!response.ok || response.status === 204) throw Error("음성 합성");
+    let marks = [];
+    try {
+      const value = JSON.parse(response.headers.get("X-Piru-Speech-Marks") || "[]");
+      if (Array.isArray(value)) marks = value;
+    } catch {
+      // 타이밍 정보 없이도 재생 시간을 바탕으로 발음 순서를 계산할 수 있습니다.
+    }
     const blob = await response.blob();
     if (generation !== audioGeneration) return;
     currentAudio = new Audio(URL.createObjectURL(blob));
+    currentAudio.addEventListener("loadedmetadata", () => {
+      if (generation !== audioGeneration) return;
+      const duration = currentAudio.duration * 1000;
+      speechFrames = PiruSpeech.timeline(find("greeting").textContent, Number.isFinite(duration) ? duration : 0, marks);
+    }, {once: true});
     if (audioContext && audioContext.state === "running") {
       analyser = audioContext.createAnalyser();
       analyser.fftSize = 256;
@@ -211,24 +234,23 @@ async function greet(autoListen = false) {
     await currentAudio.play();
   } catch {
     if (generation !== audioGeneration) return;
+    currentAudio?.pause();
+    if (currentAudio?.src.startsWith("blob:")) URL.revokeObjectURL(currentAudio.src);
+    currentAudio = null;
+    analyser = null;
     browserGreeting(done);
     // 브라우저 정책 때문에 음성 이벤트가 생략되면 마이크 시작을 계속할 수 있게 합니다.
     setTimeout(done, 7500);
   }
 }
 
-function mouthEnergy(now) {
-  if (!speechActive) return 0;
-  if (!analyser) {
-    const elapsed = now - speechPulse;
-    return speechPulse && elapsed < 225 ? .48 * Math.sin(Math.PI * elapsed / 225) : 0;
-  }
-  if (!currentAudio || currentAudio.paused) return 0;
+function speechGain() {
+  if (!analyser) return 1;
   analyser.getByteTimeDomainData(samples);
   let squares = 0;
   for (const sample of samples) squares += ((sample - 128) / 128) ** 2;
   const rms = Math.sqrt(squares / samples.length);
-  return Math.min(1, Math.max(0, (rms - .025) * 4.4));
+  return rms < .009 ? 0 : Math.min(1, .5 + rms * 5);
 }
 
 function animate(now) {
@@ -242,16 +264,22 @@ function animate(now) {
   const x = reduced ? 0 : gazeX;
   const y = reduced ? 0 : gazeY;
   const breath = reduced ? 0 : Math.sin(now / 910);
-  const target = mouthEnergy(now);
+  const playing = speechActive && currentAudio && !currentAudio.paused;
+  const clock = playing ? currentAudio.currentTime * 1000 :
+    speechActive && spokenAt !== null ? now - spokenAt : -1;
+  const target = PiruSpeech.sample(speechFrames, clock);
+  const gain = playing ? speechGain() : .85;
   const dt = Math.min(50, now - (lastPoseTime || now));
-  const response = target > mouthOpening ? 42 : 67;
-  mouthOpening += (target - mouthOpening) * (1 - Math.exp(-dt / response));
-  if (mouthOpening < .012) mouthOpening = 0;
+  const ease = 1 - Math.exp(-dt / (clock < 0 || gain === 0 ? 42 : 22));
+  mouthPose = mouthPose.map((value, index) => {
+    const next = value + (target[index] * gain - value) * ease;
+    return Math.abs(next) < .004 ? 0 : next;
+  });
   lastPoseTime = now;
-  const energy = mouthOpening;
+  const energy = Math.min(1, (mouthPose[0] + mouthPose[1]) / 11);
   const current = document.body.dataset.state;
   if (portrait && !workspace && !portrait.hasAttribute("hidden") && drawPhotoPortrait) {
-    drawPhotoPortrait(now, breath, eyelid, energy);
+    drawPhotoPortrait(now, breath, eyelid, mouthPose);
   } else if (portrait && !workspace && !portrait.hasAttribute("hidden")) {
     const nod = current === "listening" ? 1.25 : current === "thinking" ? -1.4 : 0;
     portrait.querySelector("#breathing").setAttribute("transform", `translate(0 ${breath * 2.4})`);
@@ -353,46 +381,56 @@ async function loadPhotoPortrait() {
     }
   }
 
-  // 입꼬리를 고정하고 입술 경계에만 좁은 틈을 만듭니다.
+  // 입술 경계를 기준으로 두 입술을 독립적으로 이동하고 모음에 따라 너비를 바꿉니다.
   function prepareMouth(left, right, leftSeam, centerSeam, rightSeam) {
     const scaleX = canvas.width / photo.naturalWidth;
     const scaleY = canvas.height / photo.naturalHeight;
-    const x = Math.floor(left * scaleX);
+    const x = Math.floor((left - 22) * scaleX);
     const y = Math.floor((Math.min(leftSeam, rightSeam, centerSeam) - 27) * scaleY);
-    const width = Math.ceil((right - left) * scaleX);
+    const width = Math.ceil((right + 22) * scaleX) - x;
     const height = Math.ceil((Math.max(leftSeam, rightSeam, centerSeam) + 63) * scaleY) - y;
     const original = ctx.getImageData(x, y, width, height).data;
     const animated = ctx.createImageData(width, height);
+    const center = (left + right) * scaleX / 2 - x;
     const columns = Array.from({length: width}, (_, column) => {
-      const t = column / (width - 1);
+      const t = Math.max(0, Math.min(1, ((x + column) / scaleX - left) / (right - left)));
       const curve = centerSeam - (leftSeam + rightSeam) / 2;
-      return {
-        seam: ((1 - t) * leftSeam + t * rightSeam + 4 * curve * t * (1 - t)) * scaleY - y,
-        weight: Math.sin(Math.PI * t) ** 1.8
-      };
+      return [((1 - t) * leftSeam + t * rightSeam + 4 * curve * t * (1 - t)) * scaleY - y,
+        Math.sin(Math.PI * t), Math.sin(Math.PI * column / (width - 1)) ** 2];
     });
 
-    return energy => {
+    return ([lift, drop, stretch, round]) => {
       for (let column = 0; column < width; column++) {
-        const {seam, weight} = columns[column];
-        const gap = energy * weight * 16 * scaleY;
-        const upper = seam - gap * .14;
-        const lower = seam + gap * .86;
+        const [seam, weight, fadeX] = columns[column];
+        const arch = weight ** (1.55 + round * 1.55);
+        const upper = seam - lift * arch * scaleY;
+        const lower = seam + drop * arch * scaleY;
         for (let row = 0; row < height; row++) {
-          const inside = row > upper && row < lower;
-          let sourceY;
-          if (inside) sourceY = seam;
-          else if (row <= upper) sourceY = row * seam / upper;
-          else sourceY = seam + (row - lower) * (height - 1 - seam) / (height - 1 - lower);
+          const inside = Math.max(0, Math.min(1, row - upper, lower - row));
+          const fadeY = Math.max(0, 1 - Math.abs(row - seam) / (30 * scaleY));
+          const warped = center + (column - center) / (1 + stretch * fadeX * fadeY);
+          const sourceX = Math.max(0, Math.min(width - 1, warped));
+          const col = Math.floor(sourceX);
+          const nextCol = Math.min(width - 1, col + 1);
+          const fractionX = sourceX - col;
+          const actualSeam = columns[col][0] * (1 - fractionX) + columns[nextCol][0] * fractionX;
+          let sourceY = seam;
+          if (row <= upper) sourceY = row * seam / upper;
+          else if (row >= lower) sourceY = seam + (row - lower) * (height - 1 - seam) / (height - 1 - lower);
+          sourceY = Math.max(0, Math.min(height - 1, sourceY + (actualSeam - seam) * fadeY));
           const firstRow = Math.floor(sourceY);
-          const ratio = sourceY - firstRow;
-          const first = (firstRow * width + column) * 4;
-          const second = (Math.min(height - 1, firstRow + 1) * width + column) * 4;
+          const fractionY = sourceY - firstRow;
+          const first = (firstRow * width + col) * 4;
+          const second = (Math.min(height - 1, firstRow + 1) * width + col) * 4;
+          const offset = (nextCol - col) * 4;
           const target = (row * width + column) * 4;
-          const light = inside ? .54 - .18 * Math.sin(Math.PI * (row - upper) / gap) : 1;
+          const light = 1 - inside * .43;
           for (let channel = 0; channel < 3; channel++) {
-            const value = original[first + channel] * (1 - ratio) + original[second + channel] * ratio;
-            animated.data[target + channel] = value * light;
+            const i = first + channel;
+            const j = second + channel;
+            const above = original[i] + (original[i + offset] - original[i]) * fractionX;
+            const below = original[j] + (original[j + offset] - original[j]) * fractionX;
+            animated.data[target + channel] = (above + (below - above) * fractionY) * light;
           }
           animated.data[target + 3] = original[first + 3];
         }
@@ -405,9 +443,10 @@ async function loadPhotoPortrait() {
   const drawMouth = prepareMouth(476, 634, 610, 628, 608);
   let lastFrame = -Infinity;
   let previousMotion = true;
-  drawPhotoPortrait = (now, breath, blink, energy) => {
+  drawPhotoPortrait = (now, breath, blink, pose) => {
     canvas.style.transform = `translateY(${breath * .8}px)`;
-    const moving = blink > 0 || energy > .025;
+    const speaking = pose.slice(0, 3).some(value => Math.abs(value) > .012);
+    const moving = blink > 0 || speaking;
     if (now - lastFrame < 30 || !(moving || previousMotion)) return;
     lastFrame = now;
     previousMotion = moving;
@@ -417,9 +456,9 @@ async function loadPhotoPortrait() {
       blinkEye(410, 511, 439, 15, blink);
       blinkEye(581, 691, 434, 15, blink);
     }
-    if (energy > .025) drawMouth(energy);
+    if (speaking) drawMouth(pose);
   };
-  drawPhotoPortrait(performance.now(), 0, 0, 0);
+  drawPhotoPortrait(performance.now(), 0, 0, PiruSpeech.rest);
   portrait = canvas;
   avatar.append(portrait);
 }

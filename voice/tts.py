@@ -138,12 +138,22 @@ class PiruTTS:
         except Exception as e:
             print(f"[PiruTTS Warning] Windows SAPI 폴백 실패: {e}")
 
-    async def synthesize_to_file(self, text: str, output_path: Path) -> bool:
+    async def synthesize_to_file(self, text: str, output_path: Path, *, metadata_path: Path | None = None) -> bool:
         """Edge-TTS로 텍스트를 mp3 파일로 합성합니다."""
         try:
             import edge_tts
-            communicate = edge_tts.Communicate(text=text, voice=self._current_voice(), rate=self.rate)
-            await asyncio.wait_for(communicate.save(str(output_path)), timeout=10.0)
+            options = {"text": text, "voice": self._current_voice(), "rate": self.rate}
+            if metadata_path is not None:
+                # 이전 edge-tts에서는 단어 경계가 기본이며 boundary 인자가 없습니다.
+                try:
+                    communicate = edge_tts.Communicate(**options, boundary="WordBoundary")
+                except TypeError:
+                    communicate = edge_tts.Communicate(**options)
+                save = communicate.save(str(output_path), str(metadata_path))
+            else:
+                communicate = edge_tts.Communicate(**options)
+                save = communicate.save(str(output_path))
+            await asyncio.wait_for(save, timeout=10.0)
             return output_path.exists() and output_path.stat().st_size > 0
         except Exception as e:
             print(f"[PiruTTS Fallback] Edge-TTS 실패({str(e)[:60]}) -> Windows SAPI 전환")

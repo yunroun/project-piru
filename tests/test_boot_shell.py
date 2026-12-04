@@ -136,9 +136,13 @@ class ShellRoutesTest(unittest.TestCase):
             focus.assert_called_once_with(mute_notifications=False)
 
     def test_greeting_reads_setting_and_returns_audio(self):
-        async def synthesize(text, output):
+        async def synthesize(text, output, *, metadata_path):
             self.assertEqual(text, "테스트 호칭, 환영합니다. 어떤 모드로 시작할까요?")
             output.write_bytes(b"test-mp3")
+            metadata_path.write_text(
+                '{"type":"WordBoundary","offset":700000,"duration":2150000,"text":"테스트"}\n',
+                encoding="utf-8",
+            )
             return True
 
         with patch.object(settings, "USER_CALL_NAME", "테스트 호칭"), patch(
@@ -147,6 +151,9 @@ class ShellRoutesTest(unittest.TestCase):
             greeting = self.client.post("/boot-shell/greeting", headers=self.browser)
         self.assertEqual(greeting.content, b"test-mp3")
         self.assertEqual(greeting.headers["content-type"], "audio/mpeg")
+        self.assertEqual(
+            greeting.headers["x-piru-speech-marks"], r'[[70,215,"\ud14c\uc2a4\ud2b8"]]'
+        )
 
     def test_actual_hub_router_mount(self):
         server = importlib.import_module("server")
