@@ -150,7 +150,7 @@ class ShellRoutesTest(unittest.TestCase):
 
         text = "테스트 호칭, 환영합니다. 어떤 모드로 시작할까요?"
         previous_audio = b"RIFF\0\0\0\0WAVElegacy"
-        legacy_key = _greeting_key("gemini", DEFAULT_GEMINI_TTS_MODEL, "Kore", DEFAULT_GEMINI_TTS_STYLE, text)
+        legacy_key = _greeting_key("gemini", DEFAULT_GEMINI_TTS_MODEL, "Puck", DEFAULT_GEMINI_TTS_STYLE, text)
         _write_greeting(self.greeting_cache.with_suffix(".wav.cache"), legacy_key, previous_audio, "[]")
 
         response = types.GenerateContentResponse(candidates=[types.Candidate(content=types.Content(parts=[
@@ -186,6 +186,29 @@ class ShellRoutesTest(unittest.TestCase):
         self.assertNotIn("x-piru-speech-marks", first.headers)
         self.assertEqual(first.content, second.content)
         self.assertEqual(regenerated.headers["content-type"], "audio/wav")
+
+    def test_greeting_reuses_legacy_kore_wav_without_network(self):
+        from core.boot_shell_ui import _greeting_key, _write_greeting
+        from voice.tts import DEFAULT_GEMINI_TTS_MODEL, DEFAULT_GEMINI_TTS_STYLE, PiruTTS
+
+        text = "테스트 호칭, 환영합니다. 어떤 모드로 시작할까요?"
+        key = _greeting_key("gemini", DEFAULT_GEMINI_TTS_MODEL, "Kore", DEFAULT_GEMINI_TTS_STYLE, text)
+        wav = self.greeting_cache.with_suffix(".wav")
+        PiruTTS._write_pcm_wav(b"\0\0" * 240, wav)
+        audio = wav.read_bytes()
+        _write_greeting(self.greeting_cache.with_suffix(".wav.cache"), key, audio, "[]")
+
+        with patch.object(settings, "USER_CALL_NAME", "테스트 호칭"), patch.object(
+            PiruTTS, "synthesize_gemini_wav", new_callable=AsyncMock,
+        ) as gemini, patch.object(PiruTTS, "synthesize_to_file", new_callable=AsyncMock) as edge:
+            for _ in range(2):
+                result = self.client.post("/boot-shell/greeting", headers=self.browser)
+                self.assertEqual(result.status_code, 200)
+                self.assertEqual(result.headers["x-piru-greeting-voice"], "Kore")
+                self.assertEqual(result.headers["content-type"], "audio/wav")
+                self.assertEqual(result.content, audio)
+            gemini.assert_not_awaited()
+            edge.assert_not_awaited()
 
     def test_greeting_falls_back_to_edge_with_word_marks(self):
         async def synthesize(text, output, *, metadata_path):

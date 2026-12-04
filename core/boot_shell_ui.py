@@ -99,10 +99,10 @@ def _speech_marks(path: Path) -> str:
     return json.dumps(marks, ensure_ascii=True, separators=(",", ":"))
 
 
-def _read_greeting(path: Path, key: bytes) -> tuple[bytes, str] | None:
+def _read_greeting(path: Path, *keys: bytes) -> tuple[bytes, str] | None:
     try:
         with _greeting_cache_lock, path.open("rb") as entry:
-            if entry.readline(66).rstrip(b"\n") != key:
+            if entry.readline(66).rstrip(b"\n") not in keys:
                 return None
             marks = entry.readline(8192).decode("ascii").rstrip("\n")
             audio = entry.read(1_000_000)
@@ -229,11 +229,13 @@ def create_boot_shell_router(*, preview_key: str | None = None, guard=None, avat
 
         text = f"{settings.USER_CALL_NAME}, 환영합니다. 어떤 모드로 시작할까요?"
         wav_cache = greeting_cache.with_suffix(".wav.cache")
-        gemini_key = _greeting_key("gemini-boot-v2", DEFAULT_GEMINI_TTS_MODEL, GREETING_GEMINI_VOICE,
-                                   DEFAULT_GEMINI_TTS_STYLE, text)
+        gemini_profile = (DEFAULT_GEMINI_TTS_MODEL, GREETING_GEMINI_VOICE, DEFAULT_GEMINI_TTS_STYLE, text)
+        gemini_key = _greeting_key("gemini-boot-v2", *gemini_profile)
+        # 이전 버전의 WAV도 동일 모델·음성·스타일·문구일 때만 재사용합니다.
+        legacy_gemini_key = _greeting_key("gemini", *gemini_profile)
         gemini_headers = {**NO_STORE, "X-Piru-Greeting-Voice": GREETING_GEMINI_VOICE}
         edge_headers = {**NO_STORE, "X-Piru-Greeting-Voice": GREETING_VOICE}
-        cached_wav = await asyncio.to_thread(_read_greeting, wav_cache, gemini_key)
+        cached_wav = await asyncio.to_thread(_read_greeting, wav_cache, gemini_key, legacy_gemini_key)
         if cached_wav is not None:
             audio, _ = cached_wav
             if audio.startswith(b"RIFF") and audio[8:12] == b"WAVE":
