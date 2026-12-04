@@ -9,16 +9,16 @@ const PiruMouth = (() => {
   };
 
   // 원본 이미지 좌표의 입꼬리와 입술 안쪽 중앙. 배열 순서는 아, 오, 이입니다.
-  const rest = {left: 476, right: 634, ends: [610, 608], gap: [628, 628]};
+  const rest = {left: 499, right: 612, ends: [594, 591], gap: [603, 603]};
   const atlas = [
-    {left: 231, right: 499, ends: [327, 326], gap: [312, 406], skinScale: 2.6},
-    {left: 1039, right: 1142, ends: [350, 351], gap: [335, 369], skinScale: 2.8},
-    {left: 1668, right: 1967, ends: [308, 309], gap: [316, 350], skinScale: 2.4}
+    {left: 254, right: 484, ends: [320, 319], gap: [292, 413], skinScale: 3.1},
+    {left: 1038, right: 1141, ends: [353, 353], gap: [312, 388], skinScale: 3.1},
+    {left: 1675, right: 1955, ends: [322, 321], gap: [327, 370], skinScale: 2.9}
   ];
   const targets = [
-    {left: 484, right: 624, ends: [619, 617], gap: [621, 648]},
-    {left: 515, right: 593, ends: [631, 629], gap: [622, 646]},
-    {left: 476, right: 639, ends: [612, 610], gap: [621, 636]}
+    {left: 500, right: 611, ends: [597, 595], gap: [597, 626]},
+    {left: 525, right: 585, ends: [607, 605], gap: [597, 622]},
+    {left: 491, right: 619, ends: [597, 595], gap: [598, 613]}
   ];
 
   function curve(shape, u, edge) {
@@ -51,14 +51,15 @@ const PiruMouth = (() => {
     return {weights: [a, o, i], amount: clamp((lift + drop) / (a * 11.85 + o * 7.3 + i * 5.05))};
   }
 
-  function makeRenderer(ctx, photo, sheet) {
+  function makeRenderer(ctx, image, sheet) {
     const canvas = ctx.canvas;
-    const scaleX = canvas.width / photo.naturalWidth;
-    const scaleY = canvas.height / photo.naturalHeight;
-    const x = Math.floor(440 * scaleX);
-    const y = Math.floor(583 * scaleY);
-    const width = Math.ceil(668 * scaleX) - x;
-    const height = Math.ceil(700 * scaleY) - y;
+    const scaleX = canvas.width / image.naturalWidth;
+    const scaleY = canvas.height / image.naturalHeight;
+    const bounds = {left: rest.left - 37, right: rest.right + 37, top: rest.ends[1] - 24, bottom: rest.gap[1] + 62};
+    const x = Math.floor(bounds.left * scaleX);
+    const y = Math.floor(bounds.top * scaleY);
+    const width = Math.ceil(bounds.right * scaleX) - x;
+    const height = Math.ceil(bounds.bottom * scaleY) - y;
     const neutral = ctx.getImageData(x, y, width, height);
     const output = ctx.createImageData(width, height);
     const scratch = document.createElement("canvas");
@@ -81,9 +82,9 @@ const PiruMouth = (() => {
       const target = {left: field("left"), right: field("right"), ends: anchors("ends"), gap: anchors("gap")};
 
       for (let col = 0; col < width; col++) {
-        const photoX = (x + col) / scaleX;
-        const u = (photoX - target.left) / (target.right - target.left);
-        const edgeX = smooth((photoX - 441) / 34) * smooth((667 - photoX) / 33);
+        const portraitX = (x + col) / scaleX;
+        const u = (portraitX - target.left) / (target.right - target.left);
+        const edgeX = smooth((portraitX - bounds.left - 1) / 28) * smooth((bounds.right - 1 - portraitX) / 28);
         const top = curve(target, u, 0);
         const bottom = curve(target, u, 1);
         const seam = curve(rest, u, 0);
@@ -94,13 +95,13 @@ const PiruMouth = (() => {
           bottom: curve(shape, u, 1)
         }));
         for (let row = 0; row < height; row++) {
-          const photoY = (y + row) / scaleY;
+          const portraitY = (y + row) / scaleY;
           const offset = (row * width + col) * 4;
-          const mask = edgeX * smooth((photoY - 584) / 22) * smooth((699 - photoY) / 30);
-          const inMouth = u > 0 && u < 1 && photoY > top && photoY < bottom;
-          const inner = inMouth ? (photoY - top) / (bottom - top) : 0;
-          const above = photoY <= top;
-          const distance = photoY - (above ? top : bottom);
+          const mask = edgeX * smooth((portraitY - bounds.top - 1) / 18) * smooth((bounds.bottom - 1 - portraitY) / 22);
+          const inMouth = u > 0 && u < 1 && portraitY > top && portraitY < bottom;
+          const inner = inMouth ? (portraitY - top) / (bottom - top) : 0;
+          const above = portraitY <= top;
+          const distance = portraitY - (above ? top : bottom);
           samplePixel(neutral, neutralX * scaleX - x, (seam + (inMouth ? 0 : distance)) * scaleY - y, face);
           const textureMix = inMouth ? 1 : Math.min(1, amount * 1.5) *
             smooth((u + .2) / .21) * smooth((1.2 - u) / .21) * smooth((30 - Math.abs(distance)) / 21) * .82;

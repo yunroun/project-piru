@@ -34,7 +34,7 @@ let samples;
 let audioContext;
 let audioGeneration = 0;
 let portrait;
-let drawPhotoPortrait;
+let drawRasterPortrait;
 let modelFrame;
 let blinkStart = performance.now() + 1900;
 let lookX = 0;
@@ -278,8 +278,8 @@ function animate(now) {
   lastPoseTime = now;
   const energy = Math.min(1, (mouthPose[0] + mouthPose[1]) / 11);
   const current = document.body.dataset.state;
-  if (portrait && !workspace && !portrait.hasAttribute("hidden") && drawPhotoPortrait) {
-    drawPhotoPortrait(now, breath, eyelid, mouthPose);
+  if (portrait && !workspace && !portrait.hasAttribute("hidden") && drawRasterPortrait) {
+    drawRasterPortrait(now, breath, eyelid, mouthPose);
   } else if (portrait && !workspace && !portrait.hasAttribute("hidden")) {
     const nod = current === "listening" ? 1.25 : current === "thinking" ? -1.4 : 0;
     portrait.querySelector("#breathing").setAttribute("transform", `translate(0 ${breath * 2.4})`);
@@ -348,20 +348,20 @@ async function loadModel() {
   }
 }
 
-async function loadPhotoPortrait() {
-  const photo = new Image();
-  photo.src = "/boot-shell/assets/avatar-portrait.png";
+async function loadRasterPortrait() {
+  const image = new Image();
+  image.src = "/boot-shell/assets/avatar-portrait.png";
   const sheet = new Image();
   sheet.src = "/boot-shell/assets/avatar-mouth.png";
-  const [, sheetReady] = await Promise.all([photo.decode(), sheet.decode().then(() => true, () => false)]);
+  const [, sheetReady] = await Promise.all([image.decode(), sheet.decode().then(() => true, () => false)]);
   const canvas = document.createElement("canvas");
-  canvas.width = photo.naturalWidth * 2 / 3;
-  canvas.height = Math.round(photo.naturalHeight * 2 / 3);
+  canvas.width = image.naturalWidth * 2 / 3;
+  canvas.height = Math.round(image.naturalHeight * 2 / 3);
   canvas.setAttribute("role", "img");
-  canvas.setAttribute("aria-label", "살구빛 카디건을 입고 정면을 바라보는 피루");
+  canvas.setAttribute("aria-label", "살구빛 카디건을 입고 정면을 바라보는 애니풍 피루");
   const ctx = canvas.getContext("2d");
   if (!ctx) throw Error("캔버스를 사용할 수 없습니다.");
-  ctx.scale(canvas.width / photo.naturalWidth, canvas.height / photo.naturalHeight);
+  ctx.scale(canvas.width / image.naturalWidth, canvas.height / image.naturalHeight);
 
   // 눈의 좁은 영역만 상부, 중앙, 하부로 나눠 눈꺼풀을 움직입니다.
   // 고정 좌표는 이 초상화 원본 픽셀을 기준으로 합니다.
@@ -374,45 +374,45 @@ async function loadPhotoPortrait() {
       const bottom = center + radius;
       const upperEdge = top + blink * radius * 1.35 * weight;
       const lowerEdge = bottom - blink * radius * .45 * weight;
-      const start = center - 35;
-      const end = center + 35;
-      ctx.drawImage(photo, x, start, span, top - start, x, start, span, upperEdge - start);
-      ctx.drawImage(photo, x, top, span, bottom - top,
+      const start = center - radius - 12;
+      const end = center + radius + 12;
+      ctx.drawImage(image, x, start, span, top - start, x, start, span, upperEdge - start);
+      ctx.drawImage(image, x, top, span, bottom - top,
         x, upperEdge, span, lowerEdge - upperEdge);
-      ctx.drawImage(photo, x, bottom, span, end - bottom, x, lowerEdge, span, end - lowerEdge);
+      ctx.drawImage(image, x, bottom, span, end - bottom, x, lowerEdge, span, end - lowerEdge);
     }
   }
 
-  ctx.drawImage(photo, 0, 0);
-  const drawMouth = sheetReady ? PiruMouth.makeRenderer(ctx, photo, sheet) : null;
+  ctx.drawImage(image, 0, 0);
+  const drawMouth = sheetReady ? PiruMouth.makeRenderer(ctx, image, sheet) : null;
   let lastFrame = -Infinity;
   let previousMotion = true;
-  drawPhotoPortrait = (now, breath, blink, pose) => {
+  drawRasterPortrait = (now, breath, blink, pose) => {
     canvas.style.transform = `translateY(${breath * .8}px)`;
     const speaking = drawMouth && pose[0] + pose[1] > .012;
     const moving = blink > 0 || speaking;
     if (now - lastFrame < 30 || !(moving || previousMotion)) return;
     lastFrame = now;
     previousMotion = moving;
-    ctx.clearRect(0, 0, photo.naturalWidth, photo.naturalHeight);
-    ctx.drawImage(photo, 0, 0);
+    ctx.clearRect(0, 0, image.naturalWidth, image.naturalHeight);
+    ctx.drawImage(image, 0, 0);
     if (blink > 0) {
-      blinkEye(410, 511, 439, 15, blink);
-      blinkEye(581, 691, 434, 15, blink);
+      blinkEye(380, 520, 452, 43, blink);
+      blinkEye(582, 716, 446, 42, blink);
     }
     if (speaking) drawMouth(pose);
   };
-  drawPhotoPortrait(performance.now(), 0, 0, PiruSpeech.rest);
+  drawRasterPortrait(performance.now(), 0, 0, PiruSpeech.rest);
   portrait = canvas;
   avatar.append(portrait);
 }
 
 async function loadPortrait() {
   try {
-    await loadPhotoPortrait();
+    await loadRasterPortrait();
     return;
   } catch {
-    drawPhotoPortrait = null;
+    drawRasterPortrait = null;
   }
   const response = await fetch("/boot-shell/assets/avatar.svg");
   if (!response.ok) throw Error("내장 아바타를 불러올 수 없습니다.");
