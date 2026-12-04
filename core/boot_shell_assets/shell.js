@@ -351,7 +351,9 @@ async function loadModel() {
 async function loadPhotoPortrait() {
   const photo = new Image();
   photo.src = "/boot-shell/assets/avatar-portrait.png";
-  await photo.decode();
+  const sheet = new Image();
+  sheet.src = "/boot-shell/assets/avatar-mouth.png";
+  const [, sheetReady] = await Promise.all([photo.decode(), sheet.decode().then(() => true, () => false)]);
   const canvas = document.createElement("canvas");
   canvas.width = photo.naturalWidth * 2 / 3;
   canvas.height = Math.round(photo.naturalHeight * 2 / 3);
@@ -381,71 +383,13 @@ async function loadPhotoPortrait() {
     }
   }
 
-  // 입술 경계를 기준으로 두 입술을 독립적으로 이동하고 모음에 따라 너비를 바꿉니다.
-  function prepareMouth(left, right, leftSeam, centerSeam, rightSeam) {
-    const scaleX = canvas.width / photo.naturalWidth;
-    const scaleY = canvas.height / photo.naturalHeight;
-    const x = Math.floor((left - 22) * scaleX);
-    const y = Math.floor((Math.min(leftSeam, rightSeam, centerSeam) - 27) * scaleY);
-    const width = Math.ceil((right + 22) * scaleX) - x;
-    const height = Math.ceil((Math.max(leftSeam, rightSeam, centerSeam) + 63) * scaleY) - y;
-    const original = ctx.getImageData(x, y, width, height).data;
-    const animated = ctx.createImageData(width, height);
-    const center = (left + right) * scaleX / 2 - x;
-    const columns = Array.from({length: width}, (_, column) => {
-      const t = Math.max(0, Math.min(1, ((x + column) / scaleX - left) / (right - left)));
-      const curve = centerSeam - (leftSeam + rightSeam) / 2;
-      return [((1 - t) * leftSeam + t * rightSeam + 4 * curve * t * (1 - t)) * scaleY - y,
-        Math.sin(Math.PI * t), Math.sin(Math.PI * column / (width - 1)) ** 2];
-    });
-
-    return ([lift, drop, stretch, round]) => {
-      for (let column = 0; column < width; column++) {
-        const [seam, weight, fadeX] = columns[column];
-        const arch = weight ** (1.55 + round * 1.55);
-        const upper = seam - lift * arch * scaleY;
-        const lower = seam + drop * arch * scaleY;
-        for (let row = 0; row < height; row++) {
-          const inside = Math.max(0, Math.min(1, row - upper, lower - row));
-          const fadeY = Math.max(0, 1 - Math.abs(row - seam) / (30 * scaleY));
-          const warped = center + (column - center) / (1 + stretch * fadeX * fadeY);
-          const sourceX = Math.max(0, Math.min(width - 1, warped));
-          const col = Math.floor(sourceX);
-          const nextCol = Math.min(width - 1, col + 1);
-          const fractionX = sourceX - col;
-          const actualSeam = columns[col][0] * (1 - fractionX) + columns[nextCol][0] * fractionX;
-          let sourceY = seam;
-          if (row <= upper) sourceY = row * seam / upper;
-          else if (row >= lower) sourceY = seam + (row - lower) * (height - 1 - seam) / (height - 1 - lower);
-          sourceY = Math.max(0, Math.min(height - 1, sourceY + (actualSeam - seam) * fadeY));
-          const firstRow = Math.floor(sourceY);
-          const fractionY = sourceY - firstRow;
-          const first = (firstRow * width + col) * 4;
-          const second = (Math.min(height - 1, firstRow + 1) * width + col) * 4;
-          const offset = (nextCol - col) * 4;
-          const target = (row * width + column) * 4;
-          const light = 1 - inside * .43;
-          for (let channel = 0; channel < 3; channel++) {
-            const i = first + channel;
-            const j = second + channel;
-            const above = original[i] + (original[i + offset] - original[i]) * fractionX;
-            const below = original[j] + (original[j + offset] - original[j]) * fractionX;
-            animated.data[target + channel] = (above + (below - above) * fractionY) * light;
-          }
-          animated.data[target + 3] = original[first + 3];
-        }
-      }
-      ctx.putImageData(animated, x, y);
-    };
-  }
-
   ctx.drawImage(photo, 0, 0);
-  const drawMouth = prepareMouth(476, 634, 610, 628, 608);
+  const drawMouth = sheetReady ? PiruMouth.makeRenderer(ctx, photo, sheet) : null;
   let lastFrame = -Infinity;
   let previousMotion = true;
   drawPhotoPortrait = (now, breath, blink, pose) => {
     canvas.style.transform = `translateY(${breath * .8}px)`;
-    const speaking = pose.slice(0, 3).some(value => Math.abs(value) > .012);
+    const speaking = drawMouth && pose[0] + pose[1] > .012;
     const moving = blink > 0 || speaking;
     if (now - lastFrame < 30 || !(moving || previousMotion)) return;
     lastFrame = now;

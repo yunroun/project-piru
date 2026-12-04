@@ -199,7 +199,8 @@ def create_boot_shell_router(*, preview_key: str | None = None, guard=None, avat
         _require_local(request, sandbox_module=name == "vrm.js")
         types = {"style.css": "text/css", "shell.js": "text/javascript", "speech.js": "text/javascript",
                  "avatar.svg": "image/svg+xml",
-                 "avatar-portrait.png": "image/png",
+                 "avatar-portrait.png": "image/png", "avatar-mouth.png": "image/png",
+                 "mouth.js": "text/javascript",
                  "vrm.html": "text/html", "vrm.js": "text/javascript"}
         if name not in types:
             raise HTTPException(404)
