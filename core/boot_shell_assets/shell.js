@@ -26,6 +26,8 @@ let browserRecognition;
 let currentAudio;
 let speechActive = false;
 let speechPulse = 0;
+let mouthOpening = 0;
+let lastPoseTime = 0;
 let analyser;
 let samples;
 let audioContext;
@@ -159,6 +161,7 @@ function stopGreeting() {
   analyser = null;
   window.speechSynthesis?.cancel();
   speechActive = false;
+  speechPulse = 0;
 }
 
 function browserGreeting(done) {
@@ -166,10 +169,10 @@ function browserGreeting(done) {
   const utterance = new SpeechSynthesisUtterance(find("greeting").textContent);
   utterance.lang = "ko-KR";
   utterance.rate = .93;
+  utterance.onstart = () => { speechPulse = performance.now(); };
   utterance.onboundary = () => { speechPulse = performance.now(); };
   utterance.onend = done;
   utterance.onerror = done;
-  speechPulse = performance.now();
   window.speechSynthesis.speak(utterance);
 }
 
@@ -217,13 +220,15 @@ async function greet(autoListen = false) {
 function mouthEnergy(now) {
   if (!speechActive) return 0;
   if (!analyser) {
-    return speechPulse && now - speechPulse < 470 ? .29 + .22 * Math.sin(now / 42) : 0;
+    const elapsed = now - speechPulse;
+    return speechPulse && elapsed < 225 ? .48 * Math.sin(Math.PI * elapsed / 225) : 0;
   }
   if (!currentAudio || currentAudio.paused) return 0;
   analyser.getByteTimeDomainData(samples);
   let squares = 0;
   for (const sample of samples) squares += ((sample - 128) / 128) ** 2;
-  return Math.min(1, Math.sqrt(squares / samples.length) * 5);
+  const rms = Math.sqrt(squares / samples.length);
+  return Math.min(1, Math.max(0, (rms - .025) * 4.4));
 }
 
 function animate(now) {
@@ -237,7 +242,13 @@ function animate(now) {
   const x = reduced ? 0 : gazeX;
   const y = reduced ? 0 : gazeY;
   const breath = reduced ? 0 : Math.sin(now / 910);
-  const energy = mouthEnergy(now);
+  const target = mouthEnergy(now);
+  const dt = Math.min(50, now - (lastPoseTime || now));
+  const response = target > mouthOpening ? 42 : 67;
+  mouthOpening += (target - mouthOpening) * (1 - Math.exp(-dt / response));
+  if (mouthOpening < .012) mouthOpening = 0;
+  lastPoseTime = now;
+  const energy = mouthOpening;
   const current = document.body.dataset.state;
   if (portrait && !workspace && !portrait.hasAttribute("hidden") && drawPhotoPortrait) {
     drawPhotoPortrait(now, x, y, breath, eyelid, energy);
@@ -322,7 +333,7 @@ async function loadPhotoPortrait() {
   if (!ctx) throw Error("캔버스를 사용할 수 없습니다.");
   ctx.scale(canvas.width / photo.naturalWidth, canvas.height / photo.naturalHeight);
 
-  // 눈과 입의 좁은 영역만 상부, 중앙, 하부로 나눠 늘이거나 접습니다.
+  // 눈의 좁은 영역만 상부, 중앙, 하부로 나눠 눈꺼풀과 시선을 움직입니다.
   // 고정 좌표는 이 초상화 원본 픽셀을 기준으로 합니다.
   function warpFeature(left, right, center, radius, shiftX, shiftY, upper, lower) {
     for (let x = left; x < right; x += 3) {
@@ -342,10 +353,61 @@ async function loadPhotoPortrait() {
     }
   }
 
+  // 입꼬리를 고정하고 입술 경계에만 좁은 틈을 만듭니다.
+  function prepareMouth(left, right, leftSeam, centerSeam, rightSeam) {
+    const scaleX = canvas.width / photo.naturalWidth;
+    const scaleY = canvas.height / photo.naturalHeight;
+    const x = Math.floor(left * scaleX);
+    const y = Math.floor((Math.min(leftSeam, rightSeam, centerSeam) - 27) * scaleY);
+    const width = Math.ceil((right - left) * scaleX);
+    const height = Math.ceil((Math.max(leftSeam, rightSeam, centerSeam) + 63) * scaleY) - y;
+    const original = ctx.getImageData(x, y, width, height).data;
+    const animated = ctx.createImageData(width, height);
+    const columns = Array.from({length: width}, (_, column) => {
+      const t = column / (width - 1);
+      const curve = centerSeam - (leftSeam + rightSeam) / 2;
+      return {
+        seam: ((1 - t) * leftSeam + t * rightSeam + 4 * curve * t * (1 - t)) * scaleY - y,
+        weight: Math.sin(Math.PI * t) ** 1.8
+      };
+    });
+
+    return energy => {
+      for (let column = 0; column < width; column++) {
+        const {seam, weight} = columns[column];
+        const gap = energy * weight * 10 * scaleY;
+        const upper = seam - gap * .14;
+        const lower = seam + gap * .86;
+        for (let row = 0; row < height; row++) {
+          const inside = row > upper && row < lower;
+          let sourceY;
+          if (inside) sourceY = seam;
+          else if (row <= upper) sourceY = row * seam / upper;
+          else sourceY = seam + (row - lower) * (height - 1 - seam) / (height - 1 - lower);
+          const firstRow = Math.floor(sourceY);
+          const ratio = sourceY - firstRow;
+          const first = (firstRow * width + column) * 4;
+          const second = (Math.min(height - 1, firstRow + 1) * width + column) * 4;
+          const target = (row * width + column) * 4;
+          const light = inside ? .54 - .18 * Math.sin(Math.PI * (row - upper) / gap) : 1;
+          for (let channel = 0; channel < 3; channel++) {
+            const value = original[first + channel] * (1 - ratio) + original[second + channel] * ratio;
+            animated.data[target + channel] = value * light;
+          }
+          animated.data[target + 3] = original[first + 3];
+        }
+      }
+      ctx.putImageData(animated, x, y);
+    };
+  }
+
+  ctx.drawImage(photo, 0, 0);
+  const drawMouth = prepareMouth(520, 675, 620, 629, 594);
   let lastFrame = -Infinity;
   let previousMotion = true;
   drawPhotoPortrait = (now, x, y, breath, blink, energy) => {
-    canvas.style.transform = `translate(${x * .24}px, ${breath * 1.6}px) rotate(${x * .14}deg)`;
+    const sway = media.matches ? 0 : Math.sin(now / 3200);
+    canvas.style.transform = `translate(${x * .2 + sway * .55}px, ${breath * 1.4}px) rotate(${x * .10 + sway * .26}deg)`;
     const moving = blink > 0 || Math.abs(x) + Math.abs(y) > .1 || energy > .025;
     if (now - lastFrame < 30 || !(moving || previousMotion)) return;
     lastFrame = now;
@@ -353,12 +415,10 @@ async function loadPhotoPortrait() {
     ctx.clearRect(0, 0, photo.naturalWidth, photo.naturalHeight);
     ctx.drawImage(photo, 0, 0);
     if (blink > 0 || Math.abs(x) + Math.abs(y) > .1) {
-      warpFeature(416, 516, 449, 12, x * .48 * (1 - blink), y * .28, blink * 17, -blink * 4);
-      warpFeature(580, 682, 438, 12, x * .48 * (1 - blink), y * .28, blink * 17, -blink * 4);
+      warpFeature(426, 531, 466, 12, x * .48 * (1 - blink), y * .28, blink * 17, -blink * 4);
+      warpFeature(593, 696, 436, 12, x * .48 * (1 - blink), y * .28, blink * 17, -blink * 4);
     }
-    if (energy > .025) {
-      warpFeature(477, 645, 617, 8, 0, 0, -energy * 3, energy * 13);
-    }
+    if (energy > .025) drawMouth(energy);
   };
   drawPhotoPortrait(performance.now(), 0, 0, 0, 0, 0);
   portrait = canvas;
