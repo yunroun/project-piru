@@ -245,9 +245,11 @@ function animate(now) {
     portrait.querySelector("#brows").setAttribute("transform", `translate(0 ${current === "greeting" || current === "complete" ? -2 : 0})`);
     portrait.querySelector("#eyes-open").setAttribute("display", blink ? "none" : "inline");
     portrait.querySelector("#eyes-closed").setAttribute("display", blink ? "inline" : "none");
-    const opening = energy * 13;
-    const smile = current === "thinking" ? 1 : 6;
-    portrait.querySelector("#mouth").setAttribute("d", `M244 264 Q260 ${264 + smile - opening * .32} 277 263 Q260 ${267 + smile + opening} 244 264Z`);
+    const width = 1 - energy * .15;
+    const height = 1 + energy * .62;
+    portrait.querySelector("#mouth").setAttribute("transform", `translate(261 263) scale(${width} ${height}) translate(-261 -263)`);
+    portrait.querySelector("#mouth-opening").setAttribute("d",
+      `M237 260 Q251 ${265 - energy * 3} 262 ${264 - energy * 2} Q274 264 285 258 Q274 ${266 + energy * 4} 261 ${266 + energy * 4} Q248 266 237 260Z`);
   }
   if (modelFrame && !workspace && now - animate.lastPost > 32) {
     animate.lastPost = now;
