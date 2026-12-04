@@ -24,9 +24,9 @@ from core.config import BASE_DIR, settings
 ASSETS = Path(__file__).with_name("boot_shell_assets")
 AVATAR = BASE_DIR / "data" / "avatar" / "piru.vrm"
 GREETING_CACHE = BASE_DIR / "data" / "boot_shell_voice" / "greeting.cache"
-GREETING_VOICE = "en-US-AvaMultilingualNeural"
-GREETING_RATE = "-7%"
-GREETING_PITCH = "-12Hz"
+GREETING_VOICE = "ko-KR-SunHiNeural"
+GREETING_RATE = "-4%"
+GREETING_PITCH = "+2Hz"
 _greeting_cache_lock = threading.Lock()
 POWER_LABELS = {"shutdown": "시스템 종료", "restart": "재시작"}
 APP_ACTIONS = {"terminal", "editor", "notepad"}

@@ -197,8 +197,8 @@ async function browserGreeting(done, generation) {
   const utterance = new SpeechSynthesisUtterance(text);
   utterance.lang = "ko-KR";
   utterance.voice = voice;
-  utterance.rate = .93;
-  utterance.pitch = .94;
+  utterance.rate = .96;
+  utterance.pitch = 1;
   utterance.onstart = () => {
     speechFrames = PiruSpeech.timeline(text, text.length * 120);
     spokenAt = performance.now();

@@ -164,7 +164,7 @@ class ShellRoutesTest(unittest.TestCase):
             replay = self.client.post("/boot-shell/greeting", headers=self.browser)
             provider.assert_awaited_once()
             voice_factory.assert_called_once_with(
-                voice="en-US-AvaMultilingualNeural", rate="-7%", pitch="-12Hz", follow_mode=False,
+                voice="ko-KR-SunHiNeural", rate="-4%", pitch="+2Hz", follow_mode=False,
             )
         self.assertEqual(greeting.content, b"test-mp3")
         self.assertEqual(replay.content, greeting.content)

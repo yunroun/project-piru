@@ -28,11 +28,13 @@ test("bilabial consonants close the lips before and after a vowel", () => {
   assert.equal(final[1], 0);
 });
 
-test("boot greeting prefers Ava and omits a legacy system voice", () => {
+test("boot greeting uses SunHi Natural without substituting a different voice", () => {
   const legacy = {name: "Microsoft Heami", lang: "ko-KR"};
   const sunHi = {name: "Microsoft SunHi Online (Natural)", lang: "ko-KR"};
+  const inJoon = {name: "Microsoft InJoon Online (Natural)", lang: "ko-KR"};
   const ava = {name: "Microsoft Ava Multilingual Online (Natural)", lang: "en-US"};
-  assert.equal(speech.naturalVoice([legacy]), undefined);
-  assert.equal(speech.naturalVoice([legacy, sunHi]), sunHi);
-  assert.equal(speech.naturalVoice([legacy, sunHi, ava]), ava);
+  const localized = {name: "Microsoft 선희 온라인(자연스러움)", lang: "ko-KR"};
+  assert.equal(speech.naturalVoice([legacy, ava, inJoon]), undefined);
+  assert.equal(speech.naturalVoice([legacy, inJoon, ava, sunHi]), sunHi);
+  assert.equal(speech.naturalVoice([localized]), localized);
 });
