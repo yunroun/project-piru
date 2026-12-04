@@ -201,6 +201,8 @@ async function browserGreeting(done, generation) {
   utterance.rate = .96;
   utterance.pitch = 1;
   utterance.onstart = () => {
+    if (generation !== audioGeneration) return;
+    message.textContent = "Kore를 불러오지 못해 브라우저 선희 음성을 재생합니다.";
     speechFrames = PiruSpeech.timeline(text, text.length * 120);
     spokenAt = performance.now();
   };
@@ -242,12 +244,14 @@ async function greet(autoListen = false) {
     audioContext = null;
   }
   let blob;
+  let voice;
   let marks = [];
   try {
     const response = await fetch("/boot-shell/greeting", {
       method: "POST", headers, signal: AbortSignal.timeout(24000)
     });
     if (!response.ok || response.status === 204) throw Error("음성 합성");
+    voice = response.headers.get("X-Piru-Greeting-Voice");
     try {
       const value = JSON.parse(response.headers.get("X-Piru-Speech-Marks") || "[]");
       if (Array.isArray(value)) marks = value;
@@ -263,6 +267,14 @@ async function greet(autoListen = false) {
   if (generation !== audioGeneration) return;
   try {
     currentAudio = new Audio(URL.createObjectURL(blob));
+    currentAudio.addEventListener("playing", () => {
+      if (generation !== audioGeneration) return;
+      if (voice === "Kore") {
+        message.textContent = "Gemini Kore 음성을 재생합니다.";
+      } else if (voice === "ko-KR-SunHiNeural" || blob.type === "audio/mpeg") {
+        message.textContent = "Kore를 불러오지 못해 선희 음성을 재생합니다.";
+      }
+    }, {once: true});
     currentAudio.addEventListener("loadedmetadata", () => {
       if (generation !== audioGeneration) return;
       speechFrames = PiruSpeech.timeline(find("greeting").textContent, 0, marks);

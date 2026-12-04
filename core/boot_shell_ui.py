@@ -24,6 +24,7 @@ from core.config import BASE_DIR, settings
 ASSETS = Path(__file__).with_name("boot_shell_assets")
 AVATAR = BASE_DIR / "data" / "avatar" / "piru.vrm"
 GREETING_CACHE = BASE_DIR / "data" / "boot_shell_voice" / "greeting.cache"
+GREETING_GEMINI_VOICE = "Kore"
 GREETING_VOICE = "ko-KR-SunHiNeural"
 GREETING_RATE = "-4%"
 GREETING_PITCH = "+2Hz"
@@ -224,22 +225,24 @@ def create_boot_shell_router(*, preview_key: str | None = None, guard=None, avat
         session = sessions.get(request.headers.get("x-piru-session", ""))
         if not session or time.monotonic() - session.native_seen > 60:
             raise HTTPException(403, "셸 세션이 필요합니다.")
-        from voice.tts import DEFAULT_GEMINI_TTS_MODEL, DEFAULT_GEMINI_TTS_STYLE, DEFAULT_GEMINI_TTS_VOICE, PiruTTS
+        from voice.tts import DEFAULT_GEMINI_TTS_MODEL, DEFAULT_GEMINI_TTS_STYLE, PiruTTS
 
         text = f"{settings.USER_CALL_NAME}, 환영합니다. 어떤 모드로 시작할까요?"
         wav_cache = greeting_cache.with_suffix(".wav.cache")
-        gemini_key = _greeting_key("gemini", DEFAULT_GEMINI_TTS_MODEL, DEFAULT_GEMINI_TTS_VOICE,
+        gemini_key = _greeting_key("gemini-boot-v2", DEFAULT_GEMINI_TTS_MODEL, GREETING_GEMINI_VOICE,
                                    DEFAULT_GEMINI_TTS_STYLE, text)
+        gemini_headers = {**NO_STORE, "X-Piru-Greeting-Voice": GREETING_GEMINI_VOICE}
+        edge_headers = {**NO_STORE, "X-Piru-Greeting-Voice": GREETING_VOICE}
         cached_wav = await asyncio.to_thread(_read_greeting, wav_cache, gemini_key)
         if cached_wav is not None:
             audio, _ = cached_wav
             if audio.startswith(b"RIFF") and audio[8:12] == b"WAVE":
-                return Response(audio, media_type="audio/wav", headers=NO_STORE)
+                return Response(audio, media_type="audio/wav", headers=gemini_headers)
 
         with tempfile.TemporaryDirectory(prefix="piru-greeting-") as directory:
             wav = Path(directory) / "greeting.wav"
             voice = PiruTTS(follow_mode=False, gemini_model=DEFAULT_GEMINI_TTS_MODEL,
-                            gemini_voice=DEFAULT_GEMINI_TTS_VOICE, gemini_style=DEFAULT_GEMINI_TTS_STYLE)
+                            gemini_voice=GREETING_GEMINI_VOICE, gemini_style=DEFAULT_GEMINI_TTS_STYLE)
             audio = b""
             try:
                 if await voice.synthesize_gemini_wav(text, wav, timeout=16):
@@ -248,17 +251,18 @@ def create_boot_shell_router(*, preview_key: str | None = None, guard=None, avat
                 pass
             if audio.startswith(b"RIFF") and audio[8:12] == b"WAVE":
                 await asyncio.to_thread(_write_greeting, wav_cache, gemini_key, audio, "[]")
-                return Response(audio, media_type="audio/wav", headers=NO_STORE)
+                return Response(audio, media_type="audio/wav", headers=gemini_headers)
 
             key = _greeting_key("edge", GREETING_VOICE, GREETING_RATE, GREETING_PITCH, text)
             cached = await asyncio.to_thread(_read_greeting, greeting_cache, key)
             if cached is not None:
                 audio, marks = cached
-                return Response(audio, media_type="audio/mpeg", headers={**NO_STORE, "X-Piru-Speech-Marks": marks})
+                return Response(audio, media_type="audio/mpeg", headers={**edge_headers, "X-Piru-Speech-Marks": marks})
 
             output = Path(directory) / "greeting.mp3"
             metadata = output.with_suffix(".jsonl")
-            voice = PiruTTS(voice=GREETING_VOICE, rate=GREETING_RATE, pitch=GREETING_PITCH, follow_mode=False)
+            voice = PiruTTS(voice=GREETING_VOICE, rate=GREETING_RATE, pitch=GREETING_PITCH,
+                            follow_mode=False, engine="edge")
             try:
                 synthesized = await asyncio.wait_for(
                     voice.synthesize_to_file(text, output, metadata_path=metadata), timeout=5,
@@ -270,7 +274,7 @@ def create_boot_shell_router(*, preview_key: str | None = None, guard=None, avat
                     asyncio.to_thread(output.read_bytes), asyncio.to_thread(_speech_marks, metadata),
                 )
                 await asyncio.to_thread(_write_greeting, greeting_cache, key, audio, marks)
-                return Response(audio, media_type="audio/mpeg", headers={**NO_STORE, "X-Piru-Speech-Marks": marks})
+                return Response(audio, media_type="audio/mpeg", headers={**edge_headers, "X-Piru-Speech-Marks": marks})
         return Response(status_code=204, headers=NO_STORE)
 
     @router.post("/boot-shell/action")

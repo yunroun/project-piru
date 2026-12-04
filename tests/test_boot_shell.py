@@ -6,10 +6,10 @@ import sys
 import tempfile
 import time
 import unittest
-import wave
 from contextlib import nullcontext
 from pathlib import Path
 from threading import Event
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
@@ -144,30 +144,43 @@ class ShellRoutesTest(unittest.TestCase):
             focus.assert_called_once_with(mute_notifications=False)
 
     def test_greeting_uses_gemini_wav_and_caches_by_profile(self):
-        from voice.tts import PiruTTS
+        from google.genai import types
+        from core.boot_shell_ui import _greeting_key, _write_greeting
+        from voice.tts import DEFAULT_GEMINI_TTS_MODEL, DEFAULT_GEMINI_TTS_STYLE, PiruTTS
 
-        async def synthesize(text, output, *, timeout):
-            self.assertEqual(text, "테스트 호칭, 환영합니다. 어떤 모드로 시작할까요?")
-            self.assertEqual(output.name, "greeting.wav")
-            self.assertGreaterEqual(timeout, 15)
-            with wave.open(str(output), "wb") as audio:
-                audio.setparams((1, 2, 24000, 0, "NONE", "not compressed"))
-                audio.writeframes(b"\0\0" * 240)
-            return True
+        text = "테스트 호칭, 환영합니다. 어떤 모드로 시작할까요?"
+        previous_audio = b"RIFF\0\0\0\0WAVElegacy"
+        legacy_key = _greeting_key("gemini", DEFAULT_GEMINI_TTS_MODEL, "Kore", DEFAULT_GEMINI_TTS_STYLE, text)
+        _write_greeting(self.greeting_cache.with_suffix(".wav.cache"), legacy_key, previous_audio, "[]")
+
+        response = types.GenerateContentResponse(candidates=[types.Candidate(content=types.Content(parts=[
+            types.Part(inline_data=types.Blob(mime_type="audio/L16;rate=24000", data=b"\0\0" * 240)),
+        ]))])
+        generate = Mock(return_value=response)
+        client = SimpleNamespace(models=SimpleNamespace(generate_content=generate))
 
         with patch.object(settings, "USER_CALL_NAME", "테스트 호칭"), patch.object(
-            PiruTTS, "synthesize_gemini_wav", new=AsyncMock(side_effect=synthesize)
-        ) as gemini, patch.object(PiruTTS, "synthesize_to_file", new=AsyncMock()) as edge:
+            PiruTTS, "_get_gemini_client", return_value=client,
+        ), patch("voice.tts.DEFAULT_GEMINI_TTS_VOICE", "Puck"), patch.object(
+            PiruTTS, "synthesize_to_file", new=AsyncMock(),
+        ) as edge:
             first = self.client.post("/boot-shell/greeting", headers=self.browser)
             second = self.client.post("/boot-shell/greeting", headers=self.browser)
-            gemini.assert_awaited_once()
+            generate.assert_called_once()
+            request = generate.call_args.kwargs
+            self.assertEqual(request["model"], DEFAULT_GEMINI_TTS_MODEL)
+            self.assertIn(text, request["contents"])
+            self.assertEqual(request["config"].speech_config.voice_config.prebuilt_voice_config.voice_name, "Kore")
             edge.assert_not_awaited()
             self.assertTrue(self.greeting_cache.with_suffix(".wav.cache").is_file())
             with patch("voice.tts.DEFAULT_GEMINI_TTS_STYLE", "다른 스타일"):
                 regenerated = self.client.post("/boot-shell/greeting", headers=self.browser)
-            self.assertEqual(gemini.await_count, 2)
+            self.assertEqual(generate.call_count, 2)
         self.assertEqual(first.status_code, 200)
         self.assertEqual(first.headers["content-type"], "audio/wav")
+        self.assertEqual(first.headers["x-piru-greeting-voice"], "Kore")
+        self.assertEqual(second.headers["x-piru-greeting-voice"], "Kore")
+        self.assertNotEqual(first.content, previous_audio)
         self.assertEqual(first.content[:4], b"RIFF")
         self.assertEqual(first.content[8:12], b"WAVE")
         self.assertNotIn("x-piru-speech-marks", first.headers)
@@ -198,13 +211,15 @@ class ShellRoutesTest(unittest.TestCase):
             replay = self.client.post("/boot-shell/greeting", headers=self.browser)
             provider.assert_awaited_once()
             voice_factory.assert_any_call(
-                voice="ko-KR-SunHiNeural", rate="-4%", pitch="+2Hz", follow_mode=False,
+                voice="ko-KR-SunHiNeural", rate="-4%", pitch="+2Hz", follow_mode=False, engine="edge",
             )
             self.assertEqual(gemini.await_count, 2)
             self.assertFalse(self.greeting_cache.with_suffix(".wav.cache").exists())
         self.assertEqual(greeting.content, b"test-mp3")
         self.assertEqual(replay.content, greeting.content)
         self.assertEqual(greeting.headers["content-type"], "audio/mpeg")
+        self.assertEqual(greeting.headers["x-piru-greeting-voice"], "ko-KR-SunHiNeural")
+        self.assertEqual(replay.headers["x-piru-greeting-voice"], "ko-KR-SunHiNeural")
         self.assertEqual(
             greeting.headers["x-piru-speech-marks"], r'[[70,215,"\ud14c\uc2a4\ud2b8"]]'
         )
