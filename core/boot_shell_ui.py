@@ -1,14 +1,14 @@
 """Piru Boot Shell의 로컬 UI와 런처 제어 채널."""
 
 import asyncio
-import base64
+import hashlib
 import html
 import ipaddress
 import json
 import re
 import secrets
-import subprocess
 import tempfile
+import threading
 import time
 import unicodedata
 from dataclasses import dataclass
@@ -23,6 +23,11 @@ from core.config import BASE_DIR, settings
 
 ASSETS = Path(__file__).with_name("boot_shell_assets")
 AVATAR = BASE_DIR / "data" / "avatar" / "piru.vrm"
+GREETING_CACHE = BASE_DIR / "data" / "boot_shell_voice" / "greeting.cache"
+GREETING_VOICE = "en-US-AvaMultilingualNeural"
+GREETING_RATE = "-7%"
+GREETING_PITCH = "-12Hz"
+_greeting_cache_lock = threading.Lock()
 POWER_LABELS = {"shutdown": "시스템 종료", "restart": "재시작"}
 APP_ACTIONS = {"terminal", "editor", "notepad"}
 MODE_ACTIONS = {"desktop", "workspace", "focus"}
@@ -93,36 +98,29 @@ def _speech_marks(path: Path) -> str:
     return json.dumps(marks, ensure_ascii=True, separators=(",", ":"))
 
 
-def _local_speech(text: str, output: Path) -> bool:
-    """Windows 한국어 음성이 설치되어 있으면 립싱크용 WAV를 만듭니다."""
-    import os
-
-    if os.name != "nt":
-        return False
-    script = """
-    Add-Type -AssemblyName System.Speech
-    $encoding = [Text.Encoding]::UTF8
-    $phrase = $encoding.GetString([Convert]::FromBase64String([Console]::ReadLine()))
-    $outputPath = $encoding.GetString([Convert]::FromBase64String([Console]::ReadLine()))
-    $speaker = [System.Speech.Synthesis.SpeechSynthesizer]::new()
-    $voice = $speaker.GetInstalledVoices() | Where-Object {
-        $_.Enabled -and $_.VoiceInfo.Culture.TwoLetterISOLanguageName -eq 'ko'
-    } | Select-Object -First 1
-    if (-not $voice) { exit 1 }
-    $speaker.SelectVoice($voice.VoiceInfo.Name)
-    $speaker.SetOutputToWaveFile($outputPath)
-    $speaker.Speak($phrase)
-    $speaker.Dispose()
-    """
-    powershell = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
-    payload = b"\n".join(base64.b64encode(value.encode()) for value in (text, str(output))) + b"\n"
+def _read_greeting(path: Path, key: bytes) -> tuple[bytes, str] | None:
     try:
-        result = subprocess.run([str(powershell), "-NoProfile", "-NonInteractive", "-Command", script],
-                                input=payload, capture_output=True, timeout=3,
-                                creationflags=subprocess.CREATE_NO_WINDOW)
-        return result.returncode == 0 and output.is_file() and output.stat().st_size > 44
-    except (OSError, subprocess.SubprocessError):
-        return False
+        with _greeting_cache_lock, path.open("rb") as entry:
+            if entry.readline(66).rstrip(b"\n") != key:
+                return None
+            marks = entry.readline(8192).decode("ascii").rstrip("\n")
+            audio = entry.read(1_000_000)
+        if 0 < len(audio) < 1_000_000 and isinstance(json.loads(marks), list):
+            return audio, marks
+    except (OSError, UnicodeError, ValueError):
+        pass
+    return None
+
+
+def _write_greeting(path: Path, key: bytes, audio: bytes, marks: str) -> None:
+    temporary = path.with_suffix(".tmp")
+    with _greeting_cache_lock:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temporary.write_bytes(b"\n".join((key, marks.encode("ascii"), audio)))
+            temporary.replace(path)
+        except OSError:
+            pass
 
 
 class BootRequest(BaseModel):
@@ -152,7 +150,8 @@ class BootSession:
         self.command_id = secrets.token_urlsafe(18) if command else ""
 
 
-def create_boot_shell_router(*, preview_key: str | None = None, guard=None, avatar_path: Path = AVATAR) -> APIRouter:
+def create_boot_shell_router(*, preview_key: str | None = None, guard=None, avatar_path: Path = AVATAR,
+                             greeting_cache: Path = GREETING_CACHE) -> APIRouter:
     router = APIRouter()
     sessions: dict[str, BootSession] = {}
     is_preview = preview_key is not None
@@ -223,13 +222,20 @@ def create_boot_shell_router(*, preview_key: str | None = None, guard=None, avat
             raise HTTPException(403, "셸 세션이 필요합니다.")
         from voice.tts import PiruTTS
 
+        text = f"{settings.USER_CALL_NAME}, 환영합니다, 어떤 모드로 시작할까요?"
+        key = hashlib.sha256("\0".join((text, GREETING_VOICE, GREETING_RATE, GREETING_PITCH)).encode()).hexdigest().encode("ascii")
+        cached = await asyncio.to_thread(_read_greeting, greeting_cache, key)
+        if cached is not None:
+            audio, marks = cached
+            return Response(audio, media_type="audio/mpeg", headers={**NO_STORE, "X-Piru-Speech-Marks": marks})
+
         with tempfile.TemporaryDirectory(prefix="piru-greeting-") as directory:
             output = Path(directory) / "greeting.mp3"
             metadata = output.with_suffix(".jsonl")
-            text = f"{settings.USER_CALL_NAME}, 환영합니다. 어떤 모드로 시작할까요?"
+            voice = PiruTTS(voice=GREETING_VOICE, rate=GREETING_RATE, pitch=GREETING_PITCH, follow_mode=False)
             try:
                 synthesized = await asyncio.wait_for(
-                    PiruTTS().synthesize_to_file(text, output, metadata_path=metadata), timeout=3,
+                    voice.synthesize_to_file(text, output, metadata_path=metadata), timeout=5,
                 )
             except TimeoutError:
                 synthesized = False
@@ -237,10 +243,8 @@ def create_boot_shell_router(*, preview_key: str | None = None, guard=None, avat
                 audio, marks = await asyncio.gather(
                     asyncio.to_thread(output.read_bytes), asyncio.to_thread(_speech_marks, metadata),
                 )
+                await asyncio.to_thread(_write_greeting, greeting_cache, key, audio, marks)
                 return Response(audio, media_type="audio/mpeg", headers={**NO_STORE, "X-Piru-Speech-Marks": marks})
-            wave = output.with_suffix(".wav")
-            if await asyncio.to_thread(_local_speech, text, wave):
-                return Response(await asyncio.to_thread(wave.read_bytes), media_type="audio/wav", headers=NO_STORE)
         return Response(status_code=204, headers=NO_STORE)
 
     @router.post("/boot-shell/action")

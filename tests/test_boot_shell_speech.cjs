@@ -27,3 +27,12 @@ test("bilabial consonants close the lips before and after a vowel", () => {
   assert.ok(vowel[1] > 5);
   assert.equal(final[1], 0);
 });
+
+test("boot greeting prefers Ava and omits a legacy system voice", () => {
+  const legacy = {name: "Microsoft Heami", lang: "ko-KR"};
+  const sunHi = {name: "Microsoft SunHi Online (Natural)", lang: "ko-KR"};
+  const ava = {name: "Microsoft Ava Multilingual Online (Natural)", lang: "en-US"};
+  assert.equal(speech.naturalVoice([legacy]), undefined);
+  assert.equal(speech.naturalVoice([legacy, sunHi]), sunHi);
+  assert.equal(speech.naturalVoice([legacy, sunHi, ava]), ava);
+});

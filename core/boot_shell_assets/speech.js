@@ -84,5 +84,13 @@ const PiruSpeech = (() => {
     return frame.shape.map((value, component) => value + (neighbor[component] - value) * blend);
   }
 
-  return {timeline, sample, rest};
+  function naturalVoice(voices) {
+    const ava = voices.find(voice => /\bava\b/i.test(voice.name) &&
+      /multilingual/i.test(voice.name) && /natural|neural|online/i.test(voice.name));
+    const korean = voices.filter(voice => /^ko(?:-|$)/i.test(voice.lang) &&
+      /natural|neural/i.test(voice.name));
+    return ava || korean.find(voice => /sun\s*-?\s*hi|선희/i.test(voice.name)) || korean[0];
+  }
+
+  return {timeline, sample, rest, naturalVoice};
 })();

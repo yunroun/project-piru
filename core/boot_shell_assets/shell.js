@@ -166,12 +166,39 @@ function stopGreeting() {
   spokenAt = null;
 }
 
-function browserGreeting(done) {
-  if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) return done();
-  const text = find("greeting").textContent;
+async function browserGreeting(done, generation) {
+  const synthesis = window.speechSynthesis;
+  const unavailable = () => {
+    if (generation !== audioGeneration) return;
+    message.textContent = "인사 음성을 준비하지 못했습니다. 연결 후 다시 들을 수 있습니다.";
+    done();
+  };
+  if (!synthesis || !window.SpeechSynthesisUtterance) return unavailable();
+  let voice = PiruSpeech.naturalVoice(synthesis.getVoices());
+  if (!voice) {
+    await new Promise(resolve => {
+      function finish() {
+        clearTimeout(timer);
+        synthesis.removeEventListener("voiceschanged", onVoices);
+        resolve();
+      }
+      function onVoices() {
+        voice = PiruSpeech.naturalVoice(synthesis.getVoices());
+        if (voice) finish();
+      }
+      const timer = setTimeout(finish, 700);
+      synthesis.addEventListener("voiceschanged", onVoices);
+      onVoices();
+    });
+  }
+  if (generation !== audioGeneration) return;
+  if (!voice) return unavailable();
+  const text = find("greeting").textContent.replace("환영합니다.", "환영합니다,");
   const utterance = new SpeechSynthesisUtterance(text);
   utterance.lang = "ko-KR";
+  utterance.voice = voice;
   utterance.rate = .93;
+  utterance.pitch = .94;
   utterance.onstart = () => {
     speechFrames = PiruSpeech.timeline(text, text.length * 120);
     spokenAt = performance.now();
@@ -183,13 +210,14 @@ function browserGreeting(done) {
     spokenAt = performance.now();
   };
   utterance.onend = done;
-  utterance.onerror = done;
-  window.speechSynthesis.speak(utterance);
+  utterance.onerror = unavailable;
+  synthesis.speak(utterance);
 }
 
 async function greet(autoListen = false) {
   if (!session) return;
   stopGreeting();
+  message.textContent = "";
   const generation = audioGeneration;
   speechActive = true;
   state("greeting");
@@ -204,7 +232,7 @@ async function greet(autoListen = false) {
     audioContext = window.AudioContext ? new AudioContext() : null;
     audioContext?.resume().catch(() => {});
     const response = await fetch("/boot-shell/greeting", {
-      method: "POST", headers, signal: AbortSignal.timeout(7200)
+      method: "POST", headers, signal: AbortSignal.timeout(6800)
     });
     if (!response.ok || response.status === 204) throw Error("음성 합성");
     let marks = [];
@@ -238,7 +266,7 @@ async function greet(autoListen = false) {
     if (currentAudio?.src.startsWith("blob:")) URL.revokeObjectURL(currentAudio.src);
     currentAudio = null;
     analyser = null;
-    browserGreeting(done);
+    await browserGreeting(done, generation);
     // 브라우저 정책 때문에 음성 이벤트가 생략되면 마이크 시작을 계속할 수 있게 합니다.
     setTimeout(done, 7500);
   }

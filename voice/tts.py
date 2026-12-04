@@ -48,9 +48,12 @@ def split_sentences(buffer: str):
 
 
 class PiruTTS:
-    def __init__(self, voice: str = DEFAULT_VOICE, rate: str = DEFAULT_RATE):
+    def __init__(self, voice: str = DEFAULT_VOICE, rate: str = DEFAULT_RATE, *,
+                 pitch: str = "+0Hz", follow_mode: bool = True):
         self.voice = voice
         self.rate = rate
+        self.pitch = pitch
+        self.follow_mode = follow_mode
         self._mixer_ready = False
         self._stop_event = threading.Event()
         self.is_speaking = False
@@ -68,6 +71,8 @@ class PiruTTS:
 
     def _current_voice(self) -> str:
         """[5-7] 대화 모드 전용 음성 (영어 회화 튜터 → 영어·한국어 겸용 다국어 음성), 없으면 기본 음성"""
+        if not self.follow_mode:
+            return self.voice
         try:
             from core.modes import mode_manager
             return mode_manager.current().tts_voice or self.voice
@@ -142,7 +147,7 @@ class PiruTTS:
         """Edge-TTS로 텍스트를 mp3 파일로 합성합니다."""
         try:
             import edge_tts
-            options = {"text": text, "voice": self._current_voice(), "rate": self.rate}
+            options = {"text": text, "voice": self._current_voice(), "rate": self.rate, "pitch": self.pitch}
             if metadata_path is not None:
                 # 이전 edge-tts에서는 단어 경계가 기본이며 boundary 인자가 없습니다.
                 try:

@@ -25,7 +25,7 @@ google-api-python-client>=2.100.0
 google-auth-oauthlib>=1.2.0
 
 # [실시간 음성 대화] TTS / 화자 인증 / 마이크 녹음
-edge-tts>=6.1.0
+edge-tts>=7.4.1
 sounddevice>=0.4.6
 scipy>=1.11.0
 pygame>=2.5.0

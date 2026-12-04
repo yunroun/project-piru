@@ -63,6 +63,7 @@ data/piru_mode.tmp
 data/permission_policy.json
 data/logs/
 data/backups/
+data/boot_shell_voice/
 
 # Personal Working Notes & Checklists (구동에 불필요한 개인 작업 문서)
 PROJECT_PLAN.md

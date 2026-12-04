@@ -55,9 +55,11 @@ class ShellRoutesTest(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.model_path = Path(temporary.name) / "piru.vrm"
+        self.greeting_cache = Path(temporary.name) / "greeting.cache"
         self.guard = SafeActionGuard()
         self.app = FastAPI()
-        self.app.include_router(create_boot_shell_router(guard=self.guard, avatar_path=self.model_path))
+        self.app.include_router(create_boot_shell_router(guard=self.guard, avatar_path=self.model_path,
+                                                         greeting_cache=self.greeting_cache))
         self.client = TestClient(self.app, base_url="http://127.0.0.1:8088", client=("127.0.0.1", 51000))
         credentials = {"X-Piru-Runner": "register"}
         if settings.PIRU_ACCESS_TOKEN:
@@ -142,7 +144,7 @@ class ShellRoutesTest(unittest.TestCase):
 
     def test_greeting_reads_setting_and_returns_audio(self):
         async def synthesize(text, output, *, metadata_path):
-            self.assertEqual(text, "테스트 호칭, 환영합니다. 어떤 모드로 시작할까요?")
+            self.assertEqual(text, "테스트 호칭, 환영합니다, 어떤 모드로 시작할까요?")
             output.write_bytes(b"test-mp3")
             metadata_path.write_text(
                 '{"type":"WordBoundary","offset":700000,"duration":2150000,"text":"테스트"}\n',
@@ -150,15 +152,32 @@ class ShellRoutesTest(unittest.TestCase):
             )
             return True
 
+        from voice.tts import PiruTTS
+
         with patch.object(settings, "USER_CALL_NAME", "테스트 호칭"), patch(
-            "voice.tts.PiruTTS.synthesize_to_file", new=AsyncMock(side_effect=synthesize)
-        ):
+            "voice.tts.PiruTTS", wraps=PiruTTS
+        ) as voice_factory, patch.object(
+            PiruTTS, "synthesize_to_file", new=AsyncMock(side_effect=synthesize)
+        ) as provider:
             greeting = self.client.post("/boot-shell/greeting", headers=self.browser)
+            provider.side_effect = TimeoutError
+            replay = self.client.post("/boot-shell/greeting", headers=self.browser)
+            provider.assert_awaited_once()
+            voice_factory.assert_called_once_with(
+                voice="en-US-AvaMultilingualNeural", rate="-7%", pitch="-12Hz", follow_mode=False,
+            )
         self.assertEqual(greeting.content, b"test-mp3")
+        self.assertEqual(replay.content, greeting.content)
         self.assertEqual(greeting.headers["content-type"], "audio/mpeg")
         self.assertEqual(
             greeting.headers["x-piru-speech-marks"], r'[[70,215,"\ud14c\uc2a4\ud2b8"]]'
         )
+        self.assertEqual(replay.headers["x-piru-speech-marks"], greeting.headers["x-piru-speech-marks"])
+        with patch.object(settings, "USER_CALL_NAME", "바뀐 호칭"), patch.object(
+            PiruTTS, "synthesize_to_file", new=AsyncMock(return_value=False)
+        ):
+            unavailable = self.client.post("/boot-shell/greeting", headers=self.browser)
+        self.assertEqual(unavailable.status_code, 204)
 
     def test_actual_hub_router_mount(self):
         server = importlib.import_module("server")
