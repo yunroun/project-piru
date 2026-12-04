@@ -251,7 +251,7 @@ function animate(now) {
   const energy = mouthOpening;
   const current = document.body.dataset.state;
   if (portrait && !workspace && !portrait.hasAttribute("hidden") && drawPhotoPortrait) {
-    drawPhotoPortrait(now, x, y, breath, eyelid, energy);
+    drawPhotoPortrait(now, breath, eyelid, energy);
   } else if (portrait && !workspace && !portrait.hasAttribute("hidden")) {
     const nod = current === "listening" ? 1.25 : current === "thinking" ? -1.4 : 0;
     portrait.querySelector("#breathing").setAttribute("transform", `translate(0 ${breath * 2.4})`);
@@ -328,26 +328,26 @@ async function loadPhotoPortrait() {
   canvas.width = photo.naturalWidth * 2 / 3;
   canvas.height = Math.round(photo.naturalHeight * 2 / 3);
   canvas.setAttribute("role", "img");
-  canvas.setAttribute("aria-label", "자연스러운 미소와 살구빛 카디건의 피루");
+  canvas.setAttribute("aria-label", "살구빛 카디건을 입고 정면을 바라보는 피루");
   const ctx = canvas.getContext("2d");
   if (!ctx) throw Error("캔버스를 사용할 수 없습니다.");
   ctx.scale(canvas.width / photo.naturalWidth, canvas.height / photo.naturalHeight);
 
-  // 눈의 좁은 영역만 상부, 중앙, 하부로 나눠 눈꺼풀과 시선을 움직입니다.
+  // 눈의 좁은 영역만 상부, 중앙, 하부로 나눠 눈꺼풀을 움직입니다.
   // 고정 좌표는 이 초상화 원본 픽셀을 기준으로 합니다.
-  function warpFeature(left, right, center, radius, shiftX, shiftY, upper, lower) {
+  function blinkEye(left, right, center, radius, blink) {
     for (let x = left; x < right; x += 3) {
       const span = Math.min(3, right - x);
       const position = (x + span / 2 - left) / (right - left);
       const weight = Math.sin(Math.PI * position) ** 2;
       const top = center - radius * .9;
       const bottom = center + radius;
-      const upperEdge = top + upper * weight;
-      const lowerEdge = bottom + lower * weight;
+      const upperEdge = top + blink * radius * 1.35 * weight;
+      const lowerEdge = bottom - blink * radius * .45 * weight;
       const start = center - 35;
       const end = center + 35;
       ctx.drawImage(photo, x, start, span, top - start, x, start, span, upperEdge - start);
-      ctx.drawImage(photo, x - shiftX * weight, top - shiftY * weight, span, bottom - top,
+      ctx.drawImage(photo, x, top, span, bottom - top,
         x, upperEdge, span, lowerEdge - upperEdge);
       ctx.drawImage(photo, x, bottom, span, end - bottom, x, lowerEdge, span, end - lowerEdge);
     }
@@ -375,7 +375,7 @@ async function loadPhotoPortrait() {
     return energy => {
       for (let column = 0; column < width; column++) {
         const {seam, weight} = columns[column];
-        const gap = energy * weight * 10 * scaleY;
+        const gap = energy * weight * 16 * scaleY;
         const upper = seam - gap * .14;
         const lower = seam + gap * .86;
         for (let row = 0; row < height; row++) {
@@ -402,25 +402,24 @@ async function loadPhotoPortrait() {
   }
 
   ctx.drawImage(photo, 0, 0);
-  const drawMouth = prepareMouth(520, 675, 620, 629, 594);
+  const drawMouth = prepareMouth(476, 634, 610, 628, 608);
   let lastFrame = -Infinity;
   let previousMotion = true;
-  drawPhotoPortrait = (now, x, y, breath, blink, energy) => {
-    const sway = media.matches ? 0 : Math.sin(now / 3200);
-    canvas.style.transform = `translate(${x * .2 + sway * .55}px, ${breath * 1.4}px) rotate(${x * .10 + sway * .26}deg)`;
-    const moving = blink > 0 || Math.abs(x) + Math.abs(y) > .1 || energy > .025;
+  drawPhotoPortrait = (now, breath, blink, energy) => {
+    canvas.style.transform = `translateY(${breath * .8}px)`;
+    const moving = blink > 0 || energy > .025;
     if (now - lastFrame < 30 || !(moving || previousMotion)) return;
     lastFrame = now;
     previousMotion = moving;
     ctx.clearRect(0, 0, photo.naturalWidth, photo.naturalHeight);
     ctx.drawImage(photo, 0, 0);
-    if (blink > 0 || Math.abs(x) + Math.abs(y) > .1) {
-      warpFeature(426, 531, 466, 12, x * .48 * (1 - blink), y * .28, blink * 17, -blink * 4);
-      warpFeature(593, 696, 436, 12, x * .48 * (1 - blink), y * .28, blink * 17, -blink * 4);
+    if (blink > 0) {
+      blinkEye(410, 511, 439, 15, blink);
+      blinkEye(581, 691, 434, 15, blink);
     }
     if (energy > .025) drawMouth(energy);
   };
-  drawPhotoPortrait(performance.now(), 0, 0, 0, 0, 0);
+  drawPhotoPortrait(performance.now(), 0, 0, 0);
   portrait = canvas;
   avatar.append(portrait);
 }
