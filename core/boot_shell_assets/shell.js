@@ -31,6 +31,7 @@ let samples;
 let audioContext;
 let audioGeneration = 0;
 let portrait;
+let drawPhotoPortrait;
 let modelFrame;
 let blinkStart = performance.now() + 1900;
 let lookX = 0;
@@ -229,6 +230,7 @@ function animate(now) {
   const reduced = media.matches;
   const elapsed = now - blinkStart;
   const blink = !reduced && elapsed > 0 && elapsed < 135;
+  const eyelid = blink ? Math.sin(Math.PI * elapsed / 135) : 0;
   if (elapsed > 135) blinkStart = now + 2400 + Math.random() * 4200;
   gazeX += (lookX - gazeX) * .075;
   gazeY += (lookY - gazeY) * .075;
@@ -237,7 +239,9 @@ function animate(now) {
   const breath = reduced ? 0 : Math.sin(now / 910);
   const energy = mouthEnergy(now);
   const current = document.body.dataset.state;
-  if (portrait && !workspace && !portrait.hasAttribute("hidden")) {
+  if (portrait && !workspace && !portrait.hasAttribute("hidden") && drawPhotoPortrait) {
+    drawPhotoPortrait(now, x, y, breath, eyelid, energy);
+  } else if (portrait && !workspace && !portrait.hasAttribute("hidden")) {
     const nod = current === "listening" ? 1.25 : current === "thinking" ? -1.4 : 0;
     portrait.querySelector("#breathing").setAttribute("transform", `translate(0 ${breath * 2.4})`);
     portrait.querySelector("#head-motion").setAttribute("transform", `translate(${x} ${breath}) rotate(${x * .45 + nod + breath * .4} 260 265)`);
@@ -305,7 +309,69 @@ async function loadModel() {
   }
 }
 
+async function loadPhotoPortrait() {
+  const photo = new Image();
+  photo.src = "/boot-shell/assets/avatar-portrait.png";
+  await photo.decode();
+  const canvas = document.createElement("canvas");
+  canvas.width = photo.naturalWidth * 2 / 3;
+  canvas.height = Math.round(photo.naturalHeight * 2 / 3);
+  canvas.setAttribute("role", "img");
+  canvas.setAttribute("aria-label", "자연스러운 미소와 살구빛 카디건의 피루");
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw Error("캔버스를 사용할 수 없습니다.");
+  ctx.scale(canvas.width / photo.naturalWidth, canvas.height / photo.naturalHeight);
+
+  // 눈과 입의 좁은 영역만 상부, 중앙, 하부로 나눠 늘이거나 접습니다.
+  // 고정 좌표는 이 초상화 원본 픽셀을 기준으로 합니다.
+  function warpFeature(left, right, center, radius, shiftX, shiftY, upper, lower) {
+    for (let x = left; x < right; x += 3) {
+      const span = Math.min(3, right - x);
+      const position = (x + span / 2 - left) / (right - left);
+      const weight = Math.sin(Math.PI * position) ** 2;
+      const top = center - radius * .9;
+      const bottom = center + radius;
+      const upperEdge = top + upper * weight;
+      const lowerEdge = bottom + lower * weight;
+      const start = center - 35;
+      const end = center + 35;
+      ctx.drawImage(photo, x, start, span, top - start, x, start, span, upperEdge - start);
+      ctx.drawImage(photo, x - shiftX * weight, top - shiftY * weight, span, bottom - top,
+        x, upperEdge, span, lowerEdge - upperEdge);
+      ctx.drawImage(photo, x, bottom, span, end - bottom, x, lowerEdge, span, end - lowerEdge);
+    }
+  }
+
+  let lastFrame = -Infinity;
+  let previousMotion = true;
+  drawPhotoPortrait = (now, x, y, breath, blink, energy) => {
+    canvas.style.transform = `translate(${x * .24}px, ${breath * 1.6}px) rotate(${x * .14}deg)`;
+    const moving = blink > 0 || Math.abs(x) + Math.abs(y) > .1 || energy > .025;
+    if (now - lastFrame < 30 || !(moving || previousMotion)) return;
+    lastFrame = now;
+    previousMotion = moving;
+    ctx.clearRect(0, 0, photo.naturalWidth, photo.naturalHeight);
+    ctx.drawImage(photo, 0, 0);
+    if (blink > 0 || Math.abs(x) + Math.abs(y) > .1) {
+      warpFeature(416, 516, 449, 12, x * .48 * (1 - blink), y * .28, blink * 17, -blink * 4);
+      warpFeature(580, 682, 438, 12, x * .48 * (1 - blink), y * .28, blink * 17, -blink * 4);
+    }
+    if (energy > .025) {
+      warpFeature(477, 645, 617, 8, 0, 0, -energy * 3, energy * 13);
+    }
+  };
+  drawPhotoPortrait(performance.now(), 0, 0, 0, 0, 0);
+  portrait = canvas;
+  avatar.append(portrait);
+}
+
 async function loadPortrait() {
+  try {
+    await loadPhotoPortrait();
+    return;
+  } catch {
+    drawPhotoPortrait = null;
+  }
   const response = await fetch("/boot-shell/assets/avatar.svg");
   if (!response.ok) throw Error("내장 아바타를 불러올 수 없습니다.");
   portrait = new DOMParser().parseFromString(await response.text(), "image/svg+xml").documentElement;

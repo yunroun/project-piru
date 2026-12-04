@@ -9,7 +9,7 @@
 | 경로 | 역할 | 언제 열어보나요? |
 | :--- | :--- | :--- |
 | `server.py` | 중앙 허브 FastAPI 서버 + 웹 대시보드 UI + 서버 시작(`on_startup`) | 웹 버튼/화면 수정, 새 REST API 추가, 시작 시 백그라운드 서비스 등록 |
-| `core/boot_shell_ui.py` · `core/boot_shell_assets/` | 부팅 셸 로컬 세션, 모드 선택 화면, SVG 및 격리된 VRM 렌더러 | 부팅 화면, 아바타, 셸 동작 수정 |
+| `core/boot_shell_ui.py` · `core/boot_shell_assets/` | 부팅 셸 로컬 세션, 모드 선택 화면, 사진형 캔버스·SVG 폴백 및 격리된 VRM 렌더러 | 부팅 화면, 아바타, 셸 동작 수정 |
 | `tools/boot_shell.py` · `setup_boot_shell.py` | Edge 런처와 Windows 복구, 현재 계정의 수동 Winlogon 셸 등록 | 부팅 전환, 전역 단축키, 등록과 원복 수정 |
 | `core/brain.py` | 중앙 두뇌 (3단계 LLM 폴백, 3-Track 분기, 파일/오디오 첨부 분석) | AI 응답 흐름·프롬프트·모델 우선순위 수정 |
 | `core/persona.py` | 피루의 말투·성격·기본 행동 수칙 | 피루의 말투나 기본 원칙을 바꾸고 싶을 때 |

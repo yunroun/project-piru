@@ -21,7 +21,15 @@ footer p { margin: 0; flex: 1; text-align: center; min-width: 10em; }
 #welcome { margin: auto; width: min(100%, 1440px); padding: 1.4rem clamp(1rem, 4vw, 4rem); display: grid; grid-template-columns: 1.12fr 1fr; gap: clamp(1rem, 4vw, 5rem); align-items: center; }
 .stage { position: relative; display: grid; place-items: center; min-width: 0; isolation: isolate; }
 .avatar { width: min(100%, 530px); height: min(70vh, 630px); min-height: 300px; position: relative; display: grid; place-items: center; }
-.avatar svg, .avatar iframe { display: block; width: 100%; height: 100%; border: 0; grid-area: 1 / 1; }
+.avatar svg, .avatar iframe, .avatar canvas { display: block; width: 100%; height: 100%; border: 0; grid-area: 1 / 1; }
+.avatar canvas {
+  position: absolute;
+  inset: 0;
+  object-fit: contain;
+  transform-origin: 50% 74%;
+  mask-image: linear-gradient(#000 80%, transparent 99%);
+  filter: drop-shadow(1px 0 2px #79c0ff45);
+}
 .avatar iframe { position: absolute; inset: 0; }
 .orbit { width: 83%; aspect-ratio: 1; position: absolute; z-index: -1; border: 1px solid #79c0ff36; border-radius: 50%; border-top-color: #79c0ff84; border-bottom-color: #39c5cf82; animation: orbit 39s linear infinite; }
 .orbit::after { content: ""; position: absolute; inset: 12%; border: 1px dashed #79c0ff35; border-radius: 50%; }
