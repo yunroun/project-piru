@@ -123,6 +123,10 @@ def _write_greeting(path: Path, key: bytes, audio: bytes, marks: str) -> None:
             pass
 
 
+def _greeting_key(*parts: str) -> bytes:
+    return hashlib.sha256("\0".join(parts).encode()).hexdigest().encode("ascii")
+
+
 class BootRequest(BaseModel):
     operation: Literal["register", "poll", "finish", "voice_state", "focus", "status", "select", "listen", "voice", "confirm", "cancel"]
     action: str = Field(default="", max_length=30)
@@ -220,16 +224,38 @@ def create_boot_shell_router(*, preview_key: str | None = None, guard=None, avat
         session = sessions.get(request.headers.get("x-piru-session", ""))
         if not session or time.monotonic() - session.native_seen > 60:
             raise HTTPException(403, "셸 세션이 필요합니다.")
-        from voice.tts import PiruTTS
+        from voice.tts import DEFAULT_GEMINI_TTS_MODEL, DEFAULT_GEMINI_TTS_STYLE, DEFAULT_GEMINI_TTS_VOICE, PiruTTS
 
-        text = f"{settings.USER_CALL_NAME}, 환영합니다, 어떤 모드로 시작할까요?"
-        key = hashlib.sha256("\0".join((text, GREETING_VOICE, GREETING_RATE, GREETING_PITCH)).encode()).hexdigest().encode("ascii")
-        cached = await asyncio.to_thread(_read_greeting, greeting_cache, key)
-        if cached is not None:
-            audio, marks = cached
-            return Response(audio, media_type="audio/mpeg", headers={**NO_STORE, "X-Piru-Speech-Marks": marks})
+        text = f"{settings.USER_CALL_NAME}, 환영합니다. 어떤 모드로 시작할까요?"
+        wav_cache = greeting_cache.with_suffix(".wav.cache")
+        gemini_key = _greeting_key("gemini", DEFAULT_GEMINI_TTS_MODEL, DEFAULT_GEMINI_TTS_VOICE,
+                                   DEFAULT_GEMINI_TTS_STYLE, text)
+        cached_wav = await asyncio.to_thread(_read_greeting, wav_cache, gemini_key)
+        if cached_wav is not None:
+            audio, _ = cached_wav
+            if audio.startswith(b"RIFF") and audio[8:12] == b"WAVE":
+                return Response(audio, media_type="audio/wav", headers=NO_STORE)
 
         with tempfile.TemporaryDirectory(prefix="piru-greeting-") as directory:
+            wav = Path(directory) / "greeting.wav"
+            voice = PiruTTS(follow_mode=False, gemini_model=DEFAULT_GEMINI_TTS_MODEL,
+                            gemini_voice=DEFAULT_GEMINI_TTS_VOICE, gemini_style=DEFAULT_GEMINI_TTS_STYLE)
+            audio = b""
+            try:
+                if await voice.synthesize_gemini_wav(text, wav, timeout=16):
+                    audio = await asyncio.to_thread(wav.read_bytes)
+            except OSError:
+                pass
+            if audio.startswith(b"RIFF") and audio[8:12] == b"WAVE":
+                await asyncio.to_thread(_write_greeting, wav_cache, gemini_key, audio, "[]")
+                return Response(audio, media_type="audio/wav", headers=NO_STORE)
+
+            key = _greeting_key("edge", GREETING_VOICE, GREETING_RATE, GREETING_PITCH, text)
+            cached = await asyncio.to_thread(_read_greeting, greeting_cache, key)
+            if cached is not None:
+                audio, marks = cached
+                return Response(audio, media_type="audio/mpeg", headers={**NO_STORE, "X-Piru-Speech-Marks": marks})
+
             output = Path(directory) / "greeting.mp3"
             metadata = output.with_suffix(".jsonl")
             voice = PiruTTS(voice=GREETING_VOICE, rate=GREETING_RATE, pitch=GREETING_PITCH, follow_mode=False)

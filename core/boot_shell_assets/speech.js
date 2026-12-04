@@ -89,5 +89,10 @@ const PiruSpeech = (() => {
       /natural|neural|자연스러|신경망/i.test(voice.name) && /sun\s*-?\s*hi|선희/i.test(voice.name));
   }
 
-  return {timeline, sample, rest, naturalVoice};
+  function volumePose(rms) {
+    const level = Math.max(0, Math.min(1, (rms - .01) / .17));
+    return level ? open.map(value => value * Math.sqrt(level)) : rest;
+  }
+
+  return {timeline, sample, rest, naturalVoice, volumePose};
 })();

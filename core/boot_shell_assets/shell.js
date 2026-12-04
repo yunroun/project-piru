@@ -28,6 +28,7 @@ let speechActive = false;
 let speechFrames = [];
 let spokenAt = null;
 let mouthPose = [...PiruSpeech.rest];
+const voiceIndicator = document.querySelector(".avatar-note > span:first-child");
 let lastPoseTime = 0;
 let analyser;
 let samples;
@@ -230,33 +231,33 @@ async function greet(autoListen = false) {
   try {
     // 사용자 제스처가 필요한 창 모드에서도 클릭 중 오디오 컨텍스트를 시작합니다.
     audioContext = window.AudioContext ? new AudioContext() : null;
-    audioContext?.resume().catch(() => {});
+    const resuming = audioContext?.resume().catch(() => {});
     const response = await fetch("/boot-shell/greeting", {
-      method: "POST", headers, signal: AbortSignal.timeout(6800)
+      method: "POST", headers, signal: AbortSignal.timeout(24000)
     });
     if (!response.ok || response.status === 204) throw Error("음성 합성");
     let marks = [];
     try {
       const value = JSON.parse(response.headers.get("X-Piru-Speech-Marks") || "[]");
       if (Array.isArray(value)) marks = value;
-    } catch {
-      // 타이밍 정보 없이도 재생 시간을 바탕으로 발음 순서를 계산할 수 있습니다.
-    }
+    } catch {}
     const blob = await response.blob();
     if (generation !== audioGeneration) return;
     currentAudio = new Audio(URL.createObjectURL(blob));
     currentAudio.addEventListener("loadedmetadata", () => {
       if (generation !== audioGeneration) return;
-      const duration = currentAudio.duration * 1000;
-      speechFrames = PiruSpeech.timeline(find("greeting").textContent, Number.isFinite(duration) ? duration : 0, marks);
+      speechFrames = PiruSpeech.timeline(find("greeting").textContent, 0, marks);
     }, {once: true});
-    if (audioContext && audioContext.state === "running") {
+    function attachAnalyser() {
+      if (generation !== audioGeneration || !currentAudio || analyser || audioContext?.state !== "running") return;
       analyser = audioContext.createAnalyser();
-      analyser.fftSize = 256;
-      samples = new Uint8Array(analyser.fftSize);
+      analyser.fftSize = 1024;
+      samples = new Float32Array(analyser.fftSize);
       audioContext.createMediaElementSource(currentAudio).connect(analyser);
       analyser.connect(audioContext.destination);
     }
+    attachAnalyser();
+    resuming?.then(attachAnalyser);
     currentAudio.onended = done;
     currentAudio.onerror = done;
     await currentAudio.play();
@@ -272,13 +273,12 @@ async function greet(autoListen = false) {
   }
 }
 
-function speechGain() {
-  if (!analyser) return 1;
-  analyser.getByteTimeDomainData(samples);
+function speechRms() {
+  if (!analyser || audioContext?.state !== "running") return 0;
+  analyser.getFloatTimeDomainData(samples);
   let squares = 0;
-  for (const sample of samples) squares += ((sample - 128) / 128) ** 2;
-  const rms = Math.sqrt(squares / samples.length);
-  return rms < .009 ? 0 : Math.min(1, .5 + rms * 5);
+  for (const sample of samples) squares += sample * sample;
+  return Math.sqrt(squares / samples.length);
 }
 
 function animate(now) {
@@ -295,16 +295,19 @@ function animate(now) {
   const playing = speechActive && currentAudio && !currentAudio.paused;
   const clock = playing ? currentAudio.currentTime * 1000 :
     speechActive && spokenAt !== null ? now - spokenAt : -1;
-  const target = PiruSpeech.sample(speechFrames, clock);
-  const gain = playing ? speechGain() : .85;
+  const rms = playing ? speechRms() : 0;
+  const volumeSync = playing && !speechFrames.length;
+  const target = volumeSync ? PiruSpeech.volumePose(rms) : PiruSpeech.sample(speechFrames, clock);
+  const gain = volumeSync ? 1 : playing && analyser ? (rms < .009 ? 0 : Math.min(1, .5 + rms * 5)) : .85;
   const dt = Math.min(50, now - (lastPoseTime || now));
-  const ease = 1 - Math.exp(-dt / (clock < 0 || gain === 0 ? 42 : 22));
+  const ease = 1 - Math.exp(-dt / (target[1] === 0 || gain === 0 ? 52 : 22));
   mouthPose = mouthPose.map((value, index) => {
     const next = value + (target[index] * gain - value) * ease;
     return Math.abs(next) < .004 ? 0 : next;
   });
   lastPoseTime = now;
   const energy = Math.min(1, (mouthPose[0] + mouthPose[1]) / 11);
+  voiceIndicator.style.transform = reduced || !playing || !analyser ? "" : `scaleY(${1 + energy * 1.8})`;
   const current = document.body.dataset.state;
   if (portrait && !workspace && !portrait.hasAttribute("hidden") && drawRasterPortrait) {
     drawRasterPortrait(now, breath, eyelid, mouthPose);

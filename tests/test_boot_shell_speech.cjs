@@ -38,3 +38,10 @@ test("boot greeting uses SunHi Natural without substituting a different voice", 
   assert.equal(speech.naturalVoice([legacy, inJoon, ava, sunHi]), sunHi);
   assert.equal(speech.naturalVoice([localized]), localized);
 });
+
+test("unmarked audio opens the mouth with volume and closes it below the noise floor", () => {
+  assert.equal(speech.volumePose(0.008), speech.rest);
+  assert.ok(speech.volumePose(.03)[1] > 0);
+  assert.ok(speech.volumePose(.12)[1] > speech.volumePose(.03)[1]);
+  assert.equal(speech.volumePose(.22)[1], speech.volumePose(.5)[1]);
+});

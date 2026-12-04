@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 import unittest
+import wave
 from contextlib import nullcontext
 from pathlib import Path
 from threading import Event
@@ -142,9 +143,40 @@ class ShellRoutesTest(unittest.TestCase):
             self.assertEqual(self.action("focus", runner=True).status_code, 200)
             focus.assert_called_once_with(mute_notifications=False)
 
-    def test_greeting_reads_setting_and_returns_audio(self):
+    def test_greeting_uses_gemini_wav_and_caches_by_profile(self):
+        from voice.tts import PiruTTS
+
+        async def synthesize(text, output, *, timeout):
+            self.assertEqual(text, "테스트 호칭, 환영합니다. 어떤 모드로 시작할까요?")
+            self.assertEqual(output.name, "greeting.wav")
+            self.assertGreaterEqual(timeout, 15)
+            with wave.open(str(output), "wb") as audio:
+                audio.setparams((1, 2, 24000, 0, "NONE", "not compressed"))
+                audio.writeframes(b"\0\0" * 240)
+            return True
+
+        with patch.object(settings, "USER_CALL_NAME", "테스트 호칭"), patch.object(
+            PiruTTS, "synthesize_gemini_wav", new=AsyncMock(side_effect=synthesize)
+        ) as gemini, patch.object(PiruTTS, "synthesize_to_file", new=AsyncMock()) as edge:
+            first = self.client.post("/boot-shell/greeting", headers=self.browser)
+            second = self.client.post("/boot-shell/greeting", headers=self.browser)
+            gemini.assert_awaited_once()
+            edge.assert_not_awaited()
+            self.assertTrue(self.greeting_cache.with_suffix(".wav.cache").is_file())
+            with patch("voice.tts.DEFAULT_GEMINI_TTS_STYLE", "다른 스타일"):
+                regenerated = self.client.post("/boot-shell/greeting", headers=self.browser)
+            self.assertEqual(gemini.await_count, 2)
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(first.headers["content-type"], "audio/wav")
+        self.assertEqual(first.content[:4], b"RIFF")
+        self.assertEqual(first.content[8:12], b"WAVE")
+        self.assertNotIn("x-piru-speech-marks", first.headers)
+        self.assertEqual(first.content, second.content)
+        self.assertEqual(regenerated.headers["content-type"], "audio/wav")
+
+    def test_greeting_falls_back_to_edge_with_word_marks(self):
         async def synthesize(text, output, *, metadata_path):
-            self.assertEqual(text, "테스트 호칭, 환영합니다, 어떤 모드로 시작할까요?")
+            self.assertEqual(text, "테스트 호칭, 환영합니다. 어떤 모드로 시작할까요?")
             output.write_bytes(b"test-mp3")
             metadata_path.write_text(
                 '{"type":"WordBoundary","offset":700000,"duration":2150000,"text":"테스트"}\n',
@@ -158,14 +190,18 @@ class ShellRoutesTest(unittest.TestCase):
             "voice.tts.PiruTTS", wraps=PiruTTS
         ) as voice_factory, patch.object(
             PiruTTS, "synthesize_to_file", new=AsyncMock(side_effect=synthesize)
-        ) as provider:
+        ) as provider, patch.object(
+            PiruTTS, "synthesize_gemini_wav", new=AsyncMock(side_effect=[TimeoutError, False])
+        ) as gemini:
             greeting = self.client.post("/boot-shell/greeting", headers=self.browser)
             provider.side_effect = TimeoutError
             replay = self.client.post("/boot-shell/greeting", headers=self.browser)
             provider.assert_awaited_once()
-            voice_factory.assert_called_once_with(
+            voice_factory.assert_any_call(
                 voice="ko-KR-SunHiNeural", rate="-4%", pitch="+2Hz", follow_mode=False,
             )
+            self.assertEqual(gemini.await_count, 2)
+            self.assertFalse(self.greeting_cache.with_suffix(".wav.cache").exists())
         self.assertEqual(greeting.content, b"test-mp3")
         self.assertEqual(replay.content, greeting.content)
         self.assertEqual(greeting.headers["content-type"], "audio/mpeg")
@@ -175,6 +211,8 @@ class ShellRoutesTest(unittest.TestCase):
         self.assertEqual(replay.headers["x-piru-speech-marks"], greeting.headers["x-piru-speech-marks"])
         with patch.object(settings, "USER_CALL_NAME", "바뀐 호칭"), patch.object(
             PiruTTS, "synthesize_to_file", new=AsyncMock(return_value=False)
+        ), patch.object(
+            PiruTTS, "synthesize_gemini_wav", new=AsyncMock(return_value=False)
         ):
             unavailable = self.client.post("/boot-shell/greeting", headers=self.browser)
         self.assertEqual(unavailable.status_code, 204)
