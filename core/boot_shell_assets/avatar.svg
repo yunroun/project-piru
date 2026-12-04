@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 600" role="img" aria-label="묶은 갈색 머리와 아이보리 하이넥을 한 홀로그램 피루">
+  <defs>
+    <linearGradient id="skin" x2="1" y2="1"><stop stop-color="#ffe5d1"/><stop offset="1" stop-color="#d99983"/></linearGradient>
+    <linearGradient id="hair" x2="1" y2="1"><stop stop-color="#6b4948"/><stop offset=".6" stop-color="#392b35"/><stop offset="1" stop-color="#231e2b"/></linearGradient>
+    <linearGradient id="coat" x2="1" y2="1"><stop stop-color="#36465d"/><stop offset="1" stop-color="#111a2d"/></linearGradient>
+    <linearGradient id="knit" x2="0" y2="1"><stop stop-color="#ffe9ce"/><stop offset="1" stop-color="#bdaea6"/></linearGradient>
+    <linearGradient id="rim" x2="1" y2="1"><stop stop-color="#79c0ff"/><stop offset="1" stop-color="#39c5cf" stop-opacity=".55"/></linearGradient>
+    <linearGradient id="fade" x2="0" y2="1"><stop offset=".74" stop-color="white"/><stop offset="1" stop-color="black"/></linearGradient>
+    <mask id="lower-fade" maskUnits="userSpaceOnUse" x="0" y="0" width="520" height="600"><rect width="520" height="600" fill="url(#fade)"/></mask>
+  </defs>
+  <g mask="url(#lower-fade)">
+    <g id="breathing">
+      <path d="M182 359c-45 19-98 24-119 64-16 32-24 94-29 155h451c-5-62-13-123-31-155-20-36-77-47-112-63l-82-19z" fill="url(#coat)" stroke="url(#rim)" stroke-width="2"/>
+      <path d="M176 374c24-23 61-37 84-34 31 0 62 13 83 35l-24 205H201z" fill="url(#knit)"/>
+      <path d="M217 373c19 9 67 12 85-1m-85 8c21 10 62 11 85 0m-89 9c31 10 59 10 93 0" fill="none" stroke="#b8948a" stroke-width="2" opacity=".72"/>
+      <path d="M179 367l-42 48 37 10-18 26 68 128m118-212l42 48-37 10 18 26-68 128" fill="none" stroke="#52647a" stroke-width="3"/>
+      <path d="M87 454c9 23 13 76 12 123m333-123c-10 24-14 76-13 123" fill="none" stroke="#253349" stroke-width="3"/>
+      <path d="M376 439l17-2 7 5-6 11-12 2z" fill="#1d3148" stroke="#79c0ff" stroke-width="1.4"/>
+      <path d="M216 272h88l-5 53 10 36c-20 16-77 16-99 0l9-37z" fill="url(#skin)"/>
+      <path d="M218 291c23 23 50 35 82 21l4-31-80-12z" fill="#aa6d6d" opacity=".61"/>
+    </g>
+    <g id="head-motion">
+      <path d="M295 89c20-56 95-42 104 8 8 34-15 57-56 58z" fill="url(#hair)" stroke="url(#rim)" stroke-width="1.6"/>
+      <path d="M350 65c45 7 52 54 18 75m-29-57c24-5 46 6 48 27" fill="none" stroke="#91696a" stroke-width="2" opacity=".5"/>
+      <path d="M168 231c-28-85-1-151 47-161 47-28 118-7 142 44 14 30 10 92-7 127 0-31-14-53-22-81-44-13-88-18-128-16-15 26-24 64-32 87z" fill="url(#hair)" stroke="url(#rim)" stroke-width="2"/>
+      <path d="M185 213c-23-13-25 22-5 37l17 7m140-44c23-13 25 22 5 37l-17 7" fill="#d49b88" stroke="#b87e76" stroke-width="1.6"/>
+      <path d="M192 128c-14 29-5 95 3 121 10 33 44 62 65 62 24 0 55-28 66-62 8-26 15-92-1-121-20-24-109-29-133 0z" fill="url(#skin)" stroke="#8b5a5d" stroke-width="1.8"/>
+      <path d="M193 221c17 5 25 12 32 25-13 2-22-2-30-12m130-13c-13 5-21 12-27 25 12 2 21-2 27-12" fill="#e59c8b" opacity=".7"/>
+      <path d="M260 213c0 12-6 22-5 27 3 3 9 3 13 0" fill="none" stroke="#a86d6b" stroke-linecap="round" stroke-width="2"/>
+      <g id="brows" fill="none" stroke="#57404a" stroke-linecap="round" stroke-width="4">
+        <path d="M199 192q18-9 37-1"/><path d="M283 191q19-8 37 1"/>
+      </g>
+      <g id="eyes-open">
+        <path d="M199 211q19-17 39 1-19 14-39-1zm83 1q21-18 39-1-19 15-39 1z" fill="#fff1e1"/>
+        <g id="pupils" fill="#506577">
+          <ellipse cx="221" cy="211" rx="6.3" ry="7.1"/><ellipse cx="301" cy="211" rx="6.3" ry="7.1"/>
+          <circle cx="221" cy="211" r="3" fill="#252d41"/><circle cx="301" cy="211" r="3" fill="#252d41"/>
+          <circle cx="223.5" cy="208.5" r="1.7" fill="#aef0ff"/><circle cx="303.5" cy="208.5" r="1.7" fill="#aef0ff"/>
+        </g>
+        <path d="M197 208q21-12 41 4m44 0q20-16 41-4" fill="none" stroke="#473643" stroke-width="2.8" stroke-linecap="round"/>
+      </g>
+      <path id="eyes-closed" d="M198 210q20 9 39 0m45 0q20 9 39 0" display="none" fill="none" stroke="#473643" stroke-linecap="round" stroke-width="2.8"/>
+      <path id="mouth" d="M244 264q16 10 33-1q-15 17-33 1z" fill="#a75c62" stroke="#8e555c" stroke-width="1.6" stroke-linejoin="round"/>
+      <path d="M175 169c-7-42 17-77 60-85 36-7 90 5 112 37-32-3-66-13-82-20-16 31-63 42-69 72-6 27 1 61-18 91 6-30-13-58-3-95zm142-34c22 11 40 31 35 61-5 25-17 45-10 65-21-22-10-50-12-69-2-22-7-35-13-57z" fill="url(#hair)"/>
+      <path d="M181 201c-2-46 8-84 52-104m112 38c11 29 8 53-3 73" fill="none" stroke="#79c0ff" stroke-opacity=".62" stroke-width="1.7" stroke-linecap="round"/>
+      <path d="M184 155q30-29 68-50m-62 66c11-19 38-29 53-43m47-24q30 10 51 31" fill="none" stroke="#926567" stroke-width="2" opacity=".57"/>
+      <path d="M178 249l-3 14 5 10 6-11m155-13l3 14-5 10-6-11" fill="none" stroke="#93dcff" stroke-width="2" stroke-linecap="round"/>
+    </g>
+  </g>
+</svg>

@@ -21,6 +21,7 @@ data/master_profile.json
 data/memory.json
 data/episodic_memory.json
 data/voiceprint.npy
+data/avatar/
 data/wakeword_templates.npz
 data/wakeword_templates.tmp.npz
 data/galaxy_health.json

@@ -290,7 +290,9 @@ TELEMETRY_DASHBOARD_HTML = r"""<!DOCTYPE html>
 
     <script>
         // URL ?token= 우선, 없으면 모바일 PWA가 같은 주소에 저장해 둔 토큰 사용
-        const urlToken = new URLSearchParams(window.location.search).get("token")
+        const fragmentToken = new URLSearchParams(window.location.hash.slice(1)).get("token");
+        if (fragmentToken) history.replaceState(null, "", location.pathname + location.search);
+        const urlToken = new URLSearchParams(window.location.search).get("token") || fragmentToken
             || localStorage.getItem("piru_access_token") || "";
         const authHeaders = urlToken ? { "Authorization": `Bearer ${urlToken}` } : {};
 

@@ -22,6 +22,8 @@ from core.mobile_pwa import MOBILE_HTML, MANIFEST_JSON, SERVICE_WORKER_JS, ICON_
 from core.web_push import web_push, PUSH_TOPICS, WEB_PUSH_ENABLED
 from core.knowledge_graph_ui import KNOWLEDGE_GRAPH_HTML
 from core.telemetry_ui import TELEMETRY_DASHBOARD_HTML
+from core.boot_shell_ui import create_boot_shell_router
+from core.workflows.safe_action_guard import SafeActionGuard
 
 app = FastAPI(
     title="Project Piru Central Hub",
@@ -36,6 +38,7 @@ app.add_middleware(
     allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type"],
 )
+app.include_router(create_boot_shell_router(guard=SafeActionGuard()))
 
 brain = PiruBrain()
 
@@ -1032,7 +1035,9 @@ _INDEX_HTML = """
             const fileBadge = document.getElementById("file-badge");
 
             const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-            const urlToken = new URLSearchParams(window.location.search).get("token") || "";
+            const fragmentToken = new URLSearchParams(window.location.hash.slice(1)).get("token");
+            if (fragmentToken) history.replaceState(null, "", location.pathname + location.search);
+            const urlToken = new URLSearchParams(window.location.search).get("token") || fragmentToken || "";
             const wsQuery = urlToken ? `?token=${encodeURIComponent(urlToken)}` : "";
             const wsUrl = `${protocol}//${window.location.host}/ws/web_browser${wsQuery}`;
             const apiHeaders = urlToken ? { "Content-Type": "application/json", "Authorization": `Bearer ${urlToken}` } : { "Content-Type": "application/json" };

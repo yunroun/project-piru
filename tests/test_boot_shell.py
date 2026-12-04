@@ -1,0 +1,235 @@
+import importlib
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from contextlib import nullcontext
+from pathlib import Path
+from threading import Event
+from unittest.mock import AsyncMock, Mock, patch
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from core.boot_shell_ui import create_boot_shell_router, parse_voice_command
+from core.config import settings
+from tools import boot_shell
+from setup_boot_shell import WINLOGON, configure
+
+PROJECT = Path(__file__).resolve().parents[1]
+
+
+def load_tests(loader, suite, pattern):
+    # 일반 unittest 실행도 프로젝트의 data/ 대신 복제한 임시 루트를 사용합니다.
+    if os.environ.get("PIRU_BOOT_TEST_ROOT") == str(PROJECT) and not (PROJECT / ".env").exists():
+        return suite
+
+    def isolated():
+        with tempfile.TemporaryDirectory(prefix="piru-boot-tests-") as directory:
+            root = Path(directory)
+            for name in ("core", "tools", "voice", "tests"):
+                shutil.copytree(PROJECT / name, root / name, ignore=shutil.ignore_patterns("__pycache__"))
+            for name in ("server.py", "setup_boot_shell.py"):
+                shutil.copy2(PROJECT / name, root / name)
+            env = {**os.environ, "PIRU_BOOT_TEST_ROOT": str(root), "PYTHONUTF8": "1", "GEMINI_API_KEY": ""}
+            env.pop("PYTHONPATH", None)
+            result = subprocess.run(
+                [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-p", "test_boot_shell.py", "-v"],
+                cwd=root, env=env, capture_output=True, encoding="utf-8", timeout=90,
+            )
+            if result.returncode:
+                raise AssertionError(result.stdout + result.stderr)
+            print(result.stderr)
+
+    return unittest.TestSuite([unittest.FunctionTestCase(isolated)])
+
+
+class ShellRoutesTest(unittest.TestCase):
+    def setUp(self):
+        from core.workflows.safe_action_guard import SafeActionGuard
+
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.model_path = Path(temporary.name) / "piru.vrm"
+        self.guard = SafeActionGuard()
+        self.app = FastAPI()
+        self.app.include_router(create_boot_shell_router(guard=self.guard, avatar_path=self.model_path))
+        self.client = TestClient(self.app, base_url="http://127.0.0.1:8088", client=("127.0.0.1", 51000))
+        credentials = {"X-Piru-Runner": "register"}
+        if settings.PIRU_ACCESS_TOKEN:
+            credentials["Authorization"] = "Bearer " + settings.PIRU_ACCESS_TOKEN
+        result = self.client.post("/boot-shell/action", headers=credentials, json={"operation": "register"})
+        self.assertEqual(result.status_code, 200)
+        self.sid = result.json()["session"]
+        self.browser = {"X-Piru-Session": self.sid}
+        self.runner = {**self.browser, "X-Piru-Runner": result.json()["runner"]}
+
+    def action(self, operation, *, runner=False, headers=None, **fields):
+        return self.client.post("/boot-shell/action", headers={
+            **(self.runner if runner else self.browser), **(headers or {})
+        }, json={"operation": operation, **fields})
+
+    def test_embedded_portrait_and_vrm_presence(self):
+        with patch.object(settings, "USER_CALL_NAME", "테스트 <호칭>"):
+            page = self.client.get("/boot-shell")
+        self.assertIn("테스트 &lt;호칭&gt;", page.text)
+        self.assertIn('data-avatar="false"', page.text)
+        self.assertEqual(self.client.get("/boot-shell/avatar.vrm").status_code, 404)
+        svg = self.client.get("/boot-shell/assets/avatar.svg")
+        self.assertIn('id="pupils"', svg.text)
+        self.assertEqual(svg.headers["content-type"], "image/svg+xml")
+        self.model_path.write_bytes(b"test-glb")
+        self.assertIn('data-avatar="true"', self.client.get("/boot-shell").text)
+        self.assertEqual(self.client.get("/boot-shell/avatar.vrm").content, b"test-glb")
+
+    def test_remote_origin_and_runner_separation(self):
+        remote = TestClient(self.app, base_url="http://127.0.0.1:8088")
+        self.assertEqual(remote.get("/boot-shell").status_code, 403)
+        self.assertEqual(self.action("select", action="desktop", headers={"Origin": "http://other.test"}).status_code, 403)
+        self.assertEqual(self.action("status", headers={"X-Forwarded-For": "127.0.0.1"}).status_code, 403)
+        self.assertEqual(self.action("poll").status_code, 403)
+        self.assertEqual(self.action("register").status_code, 403)
+        child = self.client.get("/boot-shell/assets/vrm.js", headers={"Origin": "null"})
+        self.assertEqual(child.headers["access-control-allow-origin"], "null")
+        self.assertEqual(self.action("select", action="desktop", headers={"Origin": "null"}).status_code, 403)
+
+    def test_power_requires_fresh_matching_confirmation(self):
+        staged = self.action("select", action="shutdown").json()
+        self.assertTrue(self.guard.has_pending(self.sid))
+        self.assertEqual(self.action("poll", runner=True).json()["command"], "")
+        self.assertEqual(self.action("confirm", confirmation="wrong").status_code, 409)
+        self.assertEqual(self.action("voice", text="시스템 재시작").status_code, 409)
+        self.assertEqual(self.action("confirm", confirmation=staged["confirmation"]).status_code, 200)
+        self.assertFalse(self.guard.has_pending(self.sid))
+        self.assertEqual(self.action("poll", runner=True).json()["command"], "shutdown")
+        self.assertEqual(self.action("confirm", confirmation=staged["confirmation"]).status_code, 409)
+        self.assertEqual(self.action("poll", runner=True).json()["command"], "")
+        staged = self.action("select", action="restart").json()
+        with patch("core.boot_shell_ui.time.monotonic", return_value=time.monotonic() + 31):
+            self.assertEqual(self.action("confirm", confirmation=staged["confirmation"]).status_code, 409)
+        staged = self.action("select", action="restart").json()
+        self.action("cancel")
+        self.assertEqual(self.action("confirm", confirmation=staged["confirmation"]).status_code, 409)
+
+    def test_workspace_apps_and_focus_dispatch(self):
+        self.assertEqual(self.action("select", action="editor").status_code, 409)
+        self.assertEqual(self.action("voice", text="피루 관리자 모드 켜줘").json()["mode"], "workspace")
+        self.assertEqual(self.action("select", action="editor").status_code, 200)
+        self.assertEqual(self.action("poll", runner=True).json()["command"], "editor")
+        self.assertEqual(self.action("focus", runner=True).status_code, 409)
+        self.assertEqual(self.action("select", action="focus").status_code, 200)
+        self.assertEqual(self.action("poll", runner=True).json()["mode"], "focus")
+        with patch("core.deep_work.deep_work_shield.activate") as focus:
+            self.assertEqual(self.action("focus", runner=True).status_code, 200)
+            focus.assert_called_once_with(mute_notifications=False)
+
+    def test_greeting_reads_setting_and_returns_audio(self):
+        async def synthesize(text, output):
+            self.assertEqual(text, "테스트 호칭, 환영합니다. 어떤 모드로 시작할까요?")
+            output.write_bytes(b"test-mp3")
+            return True
+
+        with patch.object(settings, "USER_CALL_NAME", "테스트 호칭"), patch(
+            "voice.tts.PiruTTS.synthesize_to_file", new=AsyncMock(side_effect=synthesize)
+        ):
+            greeting = self.client.post("/boot-shell/greeting", headers=self.browser)
+        self.assertEqual(greeting.content, b"test-mp3")
+        self.assertEqual(greeting.headers["content-type"], "audio/mpeg")
+
+    def test_actual_hub_router_mount(self):
+        server = importlib.import_module("server")
+        hub = TestClient(server.app, base_url="http://127.0.0.1:8088", client=("127.0.0.1", 51000))
+        self.assertEqual(hub.get("/boot-shell").status_code, 200)
+
+        from core.skill_router import CORE_TOOLS, skill_router
+        from tools.registry import registry
+
+        self.assertTrue(set(CORE_TOOLS).issubset(registry.tools))
+        self.assertTrue(set(CORE_TOOLS).issubset(skill_router.route("지금 몇 시야?").active_tools))
+        self.assertTrue(self.guard.is_high_risk("google_calendar", {"action": "delete"}))
+
+
+class NativeShellTest(unittest.TestCase):
+    def test_conservative_command_parser(self):
+        for text, expected in {
+            "윈도우 켜줘": "desktop", "피루야, 윈도우 켜 주세요!": "desktop",
+            "피루 관리자 모드": "workspace", "관리자 모드 켜줘": "workspace",
+            "집중(코딩) 모드": "focus", "시스템 재시작": "restart",
+            "윈도우 켜줘라고 말하지 마": None, "윈도우 끄지 마": None,
+            "관리자 모드 켜지 마": None, "지금은 시스템 종료하면 안 돼": None,
+            "확인": None, "": None,
+        }.items():
+            with self.subTest(text=text):
+                self.assertEqual(parse_voice_command(text), expected)
+
+    def test_emergency_and_start_failure(self):
+        browser = Mock()
+        stop = Event()
+        stop.set()
+        with patch.object(boot_shell, "start_explorer") as explorer:
+            self.assertEqual(boot_shell.supervise(Mock(), browser, stop, preview=False), 0)
+            explorer.assert_called_once()
+        recovery = Mock()
+        with patch("builtins.print"):
+            self.assertEqual(boot_shell.start_with_recovery(Mock(side_effect=TimeoutError), recovery, preview=False), 1)
+            self.assertEqual(boot_shell.start_with_recovery(Mock(side_effect=OSError), recovery, preview=True), 1)
+        recovery.assert_called_once()
+
+    def test_preview_never_runs_native_commands(self):
+        stop = Event()
+        commands = iter(("restart", "terminal", "desktop"))
+        browser = Mock()
+        browser.poll.return_value = None
+
+        def send(operation, **fields):
+            if operation == "poll":
+                return {"command": next(commands), "browser_seen": time.monotonic(), "mode": "workspace"}
+            return {}
+
+        with patch.object(boot_shell, "start_explorer") as explorer, patch.object(
+            boot_shell, "request_power"
+        ) as power, patch.object(boot_shell, "launch_app") as app:
+            self.assertEqual(boot_shell.supervise(send, browser, stop, preview=True), 0)
+        explorer.assert_not_called()
+        power.assert_not_called()
+        app.assert_not_called()
+
+    def test_registry_registration_is_explicit_and_reversible(self):
+        class Registry:
+            HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE = 1, 2
+            KEY_READ, KEY_SET_VALUE = 1, 2
+            REG_SZ, REG_EXPAND_SZ = 1, 2
+
+            def __init__(self):
+                self.values = {}
+
+            def OpenKey(self, hive, path, *_):
+                return nullcontext((hive, path))
+
+            def CreateKeyEx(self, hive, path, *_):
+                return nullcontext((hive, path))
+
+            def QueryValueEx(self, key, name):
+                try:
+                    return self.values[key, name]
+                except KeyError:
+                    raise FileNotFoundError from None
+
+            def SetValueEx(self, key, name, reserved, kind, value):
+                self.values[key, name] = (value, kind)
+
+        registry = Registry()
+        self.assertIn("기본", configure(registry, "status"))
+        self.assertFalse(registry.values)
+        configure(registry, "install")
+        self.assertIn("등록됨", configure(registry, "status"))
+        configure(registry, "uninstall")
+        key = (registry.HKEY_CURRENT_USER, WINLOGON), "Shell"
+        self.assertEqual(registry.values[key], ("explorer.exe", registry.REG_SZ))
+        registry.values[key] = ("other.exe", registry.REG_SZ)
+        with self.assertRaises(RuntimeError):
+            configure(registry, "install")
+        self.assertEqual(registry.values[key][0], "other.exe")

@@ -9,9 +9,6 @@ import time
 from dataclasses import dataclass
 from typing import Dict, Any, Optional, Tuple
 
-from tools.registry import registry
-
-
 CONFIRM_WORDS = {
     "응", "어", "예", "네", "그래", "확인", "진행", "진행해", "실행", "실행해",
     "보내", "보내줘", "전송", "전송해", "삭제", "삭제해", "지워", "지워줘",
@@ -22,6 +19,8 @@ CANCEL_WORDS = {
     "아니", "아니요", "취소", "취소해", "안 해", "안해", "그만", "중지",
     "보내지 마", "보내지마", "삭제하지 마", "삭제하지마", "ㄴㄴ", "no", "n", "cancel",
 }
+
+BOOT_POWER_LABELS = {"shutdown": "시스템 종료", "restart": "시스템 재시작"}
 
 
 @dataclass
@@ -42,7 +41,11 @@ class SafeActionGuard:
 
     def is_high_risk(self, tool_name: str, tool_args: Dict[str, Any]) -> bool:
         action = str((tool_args or {}).get("action", "")).lower()
-        if tool_name == "pc_controller" and action == "send_kakaotalk_message":
+        if tool_name == "boot_shell" and action in BOOT_POWER_LABELS:
+            return True
+        if tool_name == "boot_shell" and action in BOOT_POWER_LABELS:
+            preview = f"{BOOT_POWER_LABELS[action]} 요청\n- 저장하지 않은 작업을 확인해 주세요."
+        elif tool_name == "pc_controller" and action == "send_kakaotalk_message":
             return True
         if tool_name == "email_assistant" and action == "send":
             return True
@@ -178,19 +181,26 @@ class SafeActionGuard:
             return None
         return pending
 
+    def take_pending(self, session_id: str) -> Optional[PendingAction]:
+        """확인 응답을 검증한 호출자가 보류 작업을 한 번만 소비합니다."""
+        pending = self._get_valid_pending(session_id)
+        self._pending.pop(session_id, None)
+        return pending
+
     async def handle_confirmation_if_any(self, session_id: str, user_message: str) -> Tuple[bool, str]:
         """
         세션에 대기 중인 고위험 작업이 있을 때 사용자의 승인/거절 응답을 처리합니다.
         Returns:
             (handled: bool, response_text: str)
         """
-        pending = self._get_valid_pending(session_id)
+        pending = self.take_pending(session_id)
         if not pending:
             return False, ""
 
         normalized = (user_message or "").strip().lower().rstrip(".!?~")
         if normalized in CONFIRM_WORDS:
-            self._pending.pop(session_id, None)
+            from tools.registry import registry
+
             result = await registry.execute_tool(pending.tool_name, pending.tool_args)
             if isinstance(result, dict):
                 msg = result.get("message") or result.get("summary") or str(result)
@@ -199,11 +209,9 @@ class SafeActionGuard:
             return True, f"*(안전 게이트 승인 완료 → '{pending.tool_name}' 실행)*\n\n요청하신 작업을 완료했습니다.\n{msg}"
 
         if normalized in CANCEL_WORDS:
-            self._pending.pop(session_id, None)
             return True, "보류 중이던 작업을 안전하게 취소했습니다."
 
         # 전혀 다른 대화를 시작하면 오래된 보류 작업을 해제하고 정상 흐름으로 넘김
-        self._pending.pop(session_id, None)
         return False, ""
 
 

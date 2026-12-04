@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Piru Boot Shell</title>
+  <link rel="stylesheet" href="/boot-shell/assets/style.css">
+  <script defer src="/boot-shell/assets/shell.js"></script>
+</head>
+<body data-avatar="__PIRU_AVATAR__" data-state="greeting">
+  <header class="top"><span class="brand"><i></i> PIRU <span>BOOT SHELL</span></span><span id="connection">로컬 세션 연결 중</span></header>
+  <main id="welcome">
+    <section class="stage" aria-label="움직이는 피루 아바타">
+      <div class="orbit" aria-hidden="true"></div>
+      <div class="orbit inner" aria-hidden="true"></div>
+      <div class="particles" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+      <div id="avatar" class="avatar"></div>
+      <div class="avatar-note"><span></span><span id="avatar-state">인사하는 중</span></div>
+    </section>
+    <section class="choices" aria-labelledby="greeting">
+      <h1 id="greeting">__PIRU_GREETING__</h1>
+      <div class="modes">
+        <button class="mode" type="button" data-action="desktop"><kbd>1</kbd><span><b>Windows 바탕화면</b><small>평소처럼 Windows 시작</small></span><span aria-hidden="true">↗</span></button>
+        <button class="mode" type="button" data-action="workspace"><kbd>2</kbd><span><b>피루 관리자 모드</b><small>중앙 허브와 모니터, 빠른 앱 실행</small></span><span aria-hidden="true">↗</span></button>
+        <button class="mode" type="button" data-action="focus"><kbd>3</kbd><span><b>집중 · 코딩 모드</b><small>Windows와 피루 딥 워크 시작</small></span><span aria-hidden="true">↗</span></button>
+      </div>
+      <div class="secondary">
+        <button type="button" id="listen">음성 명령 듣기</button>
+        <button type="button" id="speak">인사 다시 듣기</button>
+      </div>
+    </section>
+  </main>
+  <section id="workspace" hidden aria-label="피루 워크스페이스">
+    <div class="tools">
+      <nav aria-label="워크스페이스 화면">
+        <button type="button" data-page="/" aria-pressed="true">중앙 허브</button>
+        <button type="button" data-page="/monitor" aria-pressed="false">모델 모니터</button>
+      </nav>
+      <nav aria-label="빠른 앱 실행">
+        <button type="button" data-action="terminal">터미널</button>
+        <button type="button" data-action="editor">코드 편집기</button>
+        <button type="button" data-action="notepad">메모장</button>
+        <button type="button" data-action="desktop">Windows 열기</button>
+      </nav>
+    </div>
+    <p id="workspace-preview" hidden></p>
+    <iframe id="hub" title="피루 중앙 허브" referrerpolicy="no-referrer" hidden></iframe>
+  </section>
+  <footer>
+    <span><kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>W</kbd> Windows로 나가기</span>
+    <p id="feedback" role="status"></p>
+    <div class="secondary">
+      <button type="button" data-action="shutdown">시스템 종료</button>
+      <button type="button" data-action="restart">재시작</button>
+    </div>
+  </footer>
+  <dialog id="confirm">
+    <form method="dialog">
+      <h2 id="power-title"></h2>
+      <p>저장하지 않은 작업을 확인해 주세요. 확인은 30초 동안 유효합니다.</p>
+      <div class="secondary">
+        <button value="cancel" autofocus>취소</button>
+        <button value="confirm" class="danger">확인</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>
