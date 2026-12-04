@@ -358,7 +358,7 @@ async function loadRasterPortrait() {
   canvas.width = image.naturalWidth * 2 / 3;
   canvas.height = Math.round(image.naturalHeight * 2 / 3);
   canvas.setAttribute("role", "img");
-  canvas.setAttribute("aria-label", "살구빛 카디건을 입고 정면을 바라보는 애니풍 피루");
+  canvas.setAttribute("aria-label", "청록색 테두리의 짙은 남색 재킷을 입은 AI 비서 피루");
   const ctx = canvas.getContext("2d");
   if (!ctx) throw Error("캔버스를 사용할 수 없습니다.");
   ctx.scale(canvas.width / image.naturalWidth, canvas.height / image.naturalHeight);
@@ -397,8 +397,8 @@ async function loadRasterPortrait() {
     ctx.clearRect(0, 0, image.naturalWidth, image.naturalHeight);
     ctx.drawImage(image, 0, 0);
     if (blink > 0) {
-      blinkEye(380, 520, 452, 43, blink);
-      blinkEye(582, 716, 446, 42, blink);
+      blinkEye(382, 521, 445, 31, blink);
+      blinkEye(581, 714, 443, 30, blink);
     }
     if (speaking) drawMouth(pose);
   };

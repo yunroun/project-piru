@@ -9,16 +9,16 @@ const PiruMouth = (() => {
   };
 
   // 원본 이미지 좌표의 입꼬리와 입술 안쪽 중앙. 배열 순서는 아, 오, 이입니다.
-  const rest = {left: 499, right: 612, ends: [594, 591], gap: [603, 603]};
+  const rest = {left: 499, right: 612, ends: [596, 593], gap: [604, 604]};
   const atlas = [
     {left: 254, right: 484, ends: [320, 319], gap: [292, 413], skinScale: 3.1},
     {left: 1038, right: 1141, ends: [353, 353], gap: [312, 388], skinScale: 3.1},
     {left: 1675, right: 1955, ends: [322, 321], gap: [327, 370], skinScale: 2.9}
   ];
   const targets = [
-    {left: 500, right: 611, ends: [597, 595], gap: [597, 626]},
-    {left: 525, right: 585, ends: [607, 605], gap: [597, 622]},
-    {left: 491, right: 619, ends: [597, 595], gap: [598, 613]}
+    {left: 500, right: 611, ends: [598, 596], gap: [598, 627]},
+    {left: 525, right: 585, ends: [608, 606], gap: [598, 623]},
+    {left: 491, right: 619, ends: [598, 596], gap: [599, 614]}
   ];
 
   function curve(shape, u, edge) {
@@ -72,6 +72,15 @@ const PiruMouth = (() => {
     const face = [0, 0, 0];
     const lips = [0, 0, 0];
     const sample = [0, 0, 0];
+    // 양쪽 볼의 색을 기준으로 입 모양 이미지의 조명을 초상화에 맞춥니다.
+    samplePixel(neutral, (rest.left - 22) * scaleX - x, (rest.ends[0] - 3) * scaleY - y, face);
+    samplePixel(neutral, (rest.right + 22) * scaleX - x, (rest.ends[1] - 3) * scaleY - y, sample);
+    const skin = face.map((value, channel) => (value + sample[channel]) / 2);
+    const corrections = atlas.map(shape => {
+      samplePixel(texture, shape.left - 26, shape.ends[0], face);
+      samplePixel(texture, shape.right + 26, shape.ends[1], sample);
+      return skin.map((value, channel) => value - (face[channel] + sample[channel]) / 2);
+    });
 
     return pose => {
       const {weights, amount} = poseWeights(pose);
@@ -113,7 +122,9 @@ const PiruMouth = (() => {
               const sourceY = inMouth ? lerp(band.top, band.bottom, inner) :
                 (above ? band.top : band.bottom) + distance * atlas[i].skinScale;
               samplePixel(texture, band.x, sourceY, sample);
-              for (let c = 0; c < 3; c++) lips[c] += weights[i] * sample[c];
+              for (let c = 0; c < 3; c++) {
+                lips[c] += weights[i] * (sample[c] + corrections[i][c] * (inMouth ? .45 : 1));
+              }
             }
           }
           for (let c = 0; c < 3; c++) {
