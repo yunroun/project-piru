@@ -228,21 +228,40 @@ async function greet(autoListen = false) {
     state("complete");
     if (autoListen && !preview) listen(true);
   }
+  function playbackFailed() {
+    if (generation !== audioGeneration) return;
+    message.textContent = "인사 음성을 받았지만 재생하지 못했습니다. 다시 듣기를 눌러 주세요.";
+    done();
+  }
+  // 사용자 제스처가 필요한 창 모드에서도 클릭 중 오디오 컨텍스트를 시작합니다.
+  let resuming;
   try {
-    // 사용자 제스처가 필요한 창 모드에서도 클릭 중 오디오 컨텍스트를 시작합니다.
     audioContext = window.AudioContext ? new AudioContext() : null;
-    const resuming = audioContext?.resume().catch(() => {});
+    resuming = audioContext?.resume().catch(() => {});
+  } catch {
+    audioContext = null;
+  }
+  let blob;
+  let marks = [];
+  try {
     const response = await fetch("/boot-shell/greeting", {
       method: "POST", headers, signal: AbortSignal.timeout(24000)
     });
     if (!response.ok || response.status === 204) throw Error("음성 합성");
-    let marks = [];
     try {
       const value = JSON.parse(response.headers.get("X-Piru-Speech-Marks") || "[]");
       if (Array.isArray(value)) marks = value;
     } catch {}
-    const blob = await response.blob();
+    blob = await response.blob();
+  } catch {
     if (generation !== audioGeneration) return;
+    await browserGreeting(done, generation);
+    // 브라우저 정책 때문에 음성 이벤트가 생략되면 마이크 시작을 계속할 수 있게 합니다.
+    setTimeout(done, 7500);
+    return;
+  }
+  if (generation !== audioGeneration) return;
+  try {
     currentAudio = new Audio(URL.createObjectURL(blob));
     currentAudio.addEventListener("loadedmetadata", () => {
       if (generation !== audioGeneration) return;
@@ -250,26 +269,25 @@ async function greet(autoListen = false) {
     }, {once: true});
     function attachAnalyser() {
       if (generation !== audioGeneration || !currentAudio || analyser || audioContext?.state !== "running") return;
-      analyser = audioContext.createAnalyser();
-      analyser.fftSize = 1024;
-      samples = new Float32Array(analyser.fftSize);
-      audioContext.createMediaElementSource(currentAudio).connect(analyser);
-      analyser.connect(audioContext.destination);
+      try {
+        const node = audioContext.createAnalyser();
+        node.fftSize = 1024;
+        node.connect(audioContext.destination);
+        audioContext.createMediaElementSource(currentAudio).connect(node);
+        samples = new Float32Array(node.fftSize);
+        analyser = node;
+      } catch {
+        // Web Audio 계측을 붙이지 못해도 브라우저 미디어 재생은 계속합니다.
+        analyser = null;
+      }
     }
     attachAnalyser();
     resuming?.then(attachAnalyser);
     currentAudio.onended = done;
-    currentAudio.onerror = done;
+    currentAudio.onerror = playbackFailed;
     await currentAudio.play();
   } catch {
-    if (generation !== audioGeneration) return;
-    currentAudio?.pause();
-    if (currentAudio?.src.startsWith("blob:")) URL.revokeObjectURL(currentAudio.src);
-    currentAudio = null;
-    analyser = null;
-    await browserGreeting(done, generation);
-    // 브라우저 정책 때문에 음성 이벤트가 생략되면 마이크 시작을 계속할 수 있게 합니다.
-    setTimeout(done, 7500);
+    playbackFailed();
   }
 }
 
