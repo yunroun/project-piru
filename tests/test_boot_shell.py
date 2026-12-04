@@ -11,6 +11,7 @@ from pathlib import Path
 from threading import Event
 from unittest.mock import AsyncMock, Mock, patch
 
+import httpx
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -104,9 +105,12 @@ class ShellRoutesTest(unittest.TestCase):
         self.assertEqual(self.action("voice", text="시스템 재시작").status_code, 409)
         self.assertEqual(self.action("confirm", confirmation=staged["confirmation"]).status_code, 200)
         self.assertFalse(self.guard.has_pending(self.sid))
-        self.assertEqual(self.action("poll", runner=True).json()["command"], "shutdown")
+        delivery = self.action("poll", runner=True).json()
+        self.assertEqual(delivery["command"], "shutdown")
+        # 런처가 첫 응답을 받지 못했다면 같은 명령을 다시 전달합니다.
+        self.assertEqual(self.action("poll", runner=True).json()["command_id"], delivery["command_id"])
         self.assertEqual(self.action("confirm", confirmation=staged["confirmation"]).status_code, 409)
-        self.assertEqual(self.action("poll", runner=True).json()["command"], "")
+        self.assertEqual(self.action("poll", runner=True, acknowledged=delivery["command_id"]).json()["command"], "")
         staged = self.action("select", action="restart").json()
         with patch("core.boot_shell_ui.time.monotonic", return_value=time.monotonic() + 31):
             self.assertEqual(self.action("confirm", confirmation=staged["confirmation"]).status_code, 409)
@@ -118,7 +122,9 @@ class ShellRoutesTest(unittest.TestCase):
         self.assertEqual(self.action("select", action="editor").status_code, 409)
         self.assertEqual(self.action("voice", text="피루 관리자 모드 켜줘").json()["mode"], "workspace")
         self.assertEqual(self.action("select", action="editor").status_code, 200)
-        self.assertEqual(self.action("poll", runner=True).json()["command"], "editor")
+        delivery = self.action("poll", runner=True).json()
+        self.assertEqual(delivery["command"], "editor")
+        self.action("poll", runner=True, acknowledged=delivery["command_id"])
         self.assertEqual(self.action("focus", runner=True).status_code, 409)
         self.assertEqual(self.action("select", action="focus").status_code, 200)
         self.assertEqual(self.action("poll", runner=True).json()["mode"], "focus")
@@ -196,6 +202,42 @@ class NativeShellTest(unittest.TestCase):
         explorer.assert_not_called()
         power.assert_not_called()
         app.assert_not_called()
+
+    def test_transient_poll_timeouts_keep_the_shell_open(self):
+        stop = Mock()
+        stop.is_set.return_value = False
+        browser = Mock()
+        browser.poll.return_value = None
+        poll = iter((
+            httpx.ReadTimeout("첫 응답 지연"),
+            {"command": "restart", "command_id": "power-1", "browser_seen": time.monotonic(), "mode": ""},
+            httpx.ReadTimeout("수신 확인 응답 지연"),
+            {"command": "desktop", "command_id": "desktop-1", "browser_seen": time.monotonic(), "mode": ""},
+        ))
+        acknowledgements = []
+
+        def send(operation, **fields):
+            if operation == "voice_state":
+                raise httpx.ReadTimeout("상태 안내 응답 지연")
+            acknowledgements.append(fields["acknowledged"])
+            response = next(poll)
+            if isinstance(response, Exception):
+                raise response
+            return response
+
+        self.assertEqual(boot_shell.supervise(send, browser, stop, preview=True), 0)
+        self.assertEqual(acknowledgements, ["", "", "power-1", "power-1"])
+
+    def test_persistent_poll_timeout_ends_supervision(self):
+        stop = Mock()
+        stop.is_set.return_value = False
+        browser = Mock()
+        browser.poll.return_value = None
+        send = Mock(side_effect=httpx.ReadTimeout("응답 지연"))
+        with patch("tools.boot_shell.time.monotonic", side_effect=[1, 2, 27]):
+            with self.assertRaisesRegex(TimeoutError, "로컬 셸 서버"):
+                boot_shell.supervise(send, browser, stop, preview=False)
+        self.assertEqual(send.call_count, 2)
 
     def test_registry_registration_is_explicit_and_reversible(self):
         class Registry:

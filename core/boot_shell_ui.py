@@ -116,6 +116,7 @@ class BootRequest(BaseModel):
     action: str = Field(default="", max_length=30)
     text: str = Field(default="", max_length=120)
     confirmation: str = Field(default="", max_length=64)
+    acknowledged: str = Field(default="", max_length=64)
 
 
 @dataclass
@@ -125,11 +126,16 @@ class BootSession:
     browser_seen: float = 0
     mode: str = ""
     command: str = ""
+    command_id: str = ""
     feedback: str = ""
     voice_state: str = ""
     pending: str = ""
     confirmation: str = ""
     confirm_until: float = 0
+
+    def queue_command(self, command: str) -> None:
+        self.command = command
+        self.command_id = secrets.token_urlsafe(18) if command else ""
 
 
 def create_boot_shell_router(*, preview_key: str | None = None, guard=None, avatar_path: Path = AVATAR) -> APIRouter:
@@ -144,7 +150,7 @@ def create_boot_shell_router(*, preview_key: str | None = None, guard=None, avat
             raise HTTPException(409, "워크스페이스에서 실행할 수 있습니다.")
         if session.mode in {"desktop", "focus"} or (session.command and session.command != "listen"):
             raise HTTPException(409, "앞선 요청을 처리하고 있습니다.")
-        session.command = ""
+        session.queue_command("")
         session.pending = ""
         if guard:
             guard.take_pending(sid)
@@ -160,7 +166,7 @@ def create_boot_shell_router(*, preview_key: str | None = None, guard=None, avat
             session.confirmation = secrets.token_urlsafe(24)
             session.confirm_until = now + 30
         else:
-            session.command = action
+            session.queue_command(action)
 
     @router.get("/boot-shell", response_class=HTMLResponse)
     def page(request: Request):
@@ -246,10 +252,12 @@ def create_boot_shell_router(*, preview_key: str | None = None, guard=None, avat
                 raise HTTPException(403, "런처 인증에 실패했습니다.")
             session.native_seen = now
             if operation == "poll":
-                command, session.command = session.command, ""
-                if command in {"focus", "desktop"}:
-                    session.mode = command
-                return {"command": command, "browser_seen": session.browser_seen, "mode": session.mode}
+                if session.command_id and body.acknowledged == session.command_id:
+                    session.queue_command("")
+                if session.command in {"focus", "desktop"}:
+                    session.mode = session.command
+                return {"command": session.command, "command_id": session.command_id,
+                        "browser_seen": session.browser_seen, "mode": session.mode}
             if operation == "finish":
                 sessions.pop(sid, None)
                 if guard:
@@ -289,7 +297,7 @@ def create_boot_shell_router(*, preview_key: str | None = None, guard=None, avat
             select(session, sid, command, now)
         elif operation == "listen":
             if not session.command and not session.pending and not session.mode:
-                session.command = "listen"
+                session.queue_command("listen")
         elif operation == "cancel":
             session.pending = ""
             if guard:
@@ -304,7 +312,7 @@ def create_boot_shell_router(*, preview_key: str | None = None, guard=None, avat
                 approved = guard.take_pending(sid)
                 if not approved or approved.tool_args.get("action") != confirmed:
                     raise HTTPException(409, "전원 확인을 다시 요청해 주세요.")
-            session.command = confirmed
+            session.queue_command(confirmed)
 
         pending = session.pending
         feedback, session.feedback = session.feedback, ""

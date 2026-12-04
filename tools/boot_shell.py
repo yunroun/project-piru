@@ -21,6 +21,8 @@ if __package__ in {None, ""}:
 
 BACKGROUND = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 CONSOLE = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
+UI_START_TIMEOUT = 25
+UI_DISCONNECT_TIMEOUT = 14
 
 
 def windows_exe(name: str, *, system32: bool = False) -> str:
@@ -40,7 +42,8 @@ def start_with_recovery(run, recover, *, preview: bool) -> int:
     except (Exception, KeyboardInterrupt) as error:
         if not preview:
             recover()
-        print(f"[Piru Boot Shell] {type(error).__name__}: 셸을 계속 실행할 수 없습니다.", file=sys.stderr)
+        reason = str(error) if isinstance(error, TimeoutError) and str(error) else "셸을 계속 실행할 수 없습니다."
+        print(f"[Piru Boot Shell] {type(error).__name__}: {reason}", file=sys.stderr)
         return 1
 
 
@@ -193,20 +196,40 @@ def listen_once(send, stop: threading.Event) -> None:
 
 
 def supervise(send, browser, stop: threading.Event, *, preview: bool) -> int:
-    first_deadline = time.monotonic() + 25
+    import httpx
+
+    first_deadline = connection_deadline = time.monotonic() + UI_START_TIMEOUT
+    acknowledged = ""
     voice = None
     voice_stop = threading.Event()
+
+    def report_feedback(text: str) -> None:
+        try:
+            send("voice_state", action="feedback", text=text)
+        except httpx.TransportError:
+            pass
+
     try:
         while not stop.is_set():
             if browser.poll() is not None:
                 raise RuntimeError("Edge 종료")
-            result = send("poll")
+            try:
+                result = send("poll", acknowledged=acknowledged)
+            except httpx.TransportError as error:
+                if stop.is_set():
+                    break
+                if time.monotonic() >= connection_deadline:
+                    raise TimeoutError("로컬 셸 서버의 응답을 계속 받지 못했습니다.") from error
+                stop.wait(0.25)
+                continue
             if stop.is_set():
                 break
             seen = result["browser_seen"]
             now = time.monotonic()
-            if (seen and now - seen > 14) or (not seen and now > first_deadline):
+            if (seen and now - seen > UI_DISCONNECT_TIMEOUT) or (not seen and now > first_deadline):
                 raise TimeoutError("셸 UI 연결 시간 초과")
+            if seen:
+                connection_deadline = now + UI_DISCONNECT_TIMEOUT
             command = result["command"]
             if result["mode"] == "workspace":
                 voice_stop.set()
@@ -224,21 +247,22 @@ def supervise(send, browser, stop: threading.Event, *, preview: bool) -> int:
                     if not preview:
                         request_power(command)
                 except (OSError, subprocess.SubprocessError):
-                    send("voice_state", action="feedback", text="전원 요청에 실패했습니다.")
+                    report_feedback("전원 요청에 실패했습니다.")
                 else:
                     label = "미리보기에서 전원 확인을 마쳤습니다." if preview else "Windows에 전원 요청을 전달했습니다."
-                    send("voice_state", action="feedback", text=label)
+                    report_feedback(label)
             if command in {"terminal", "editor", "notepad"}:
                 if preview:
-                    send("voice_state", action="feedback", text="미리보기에서 앱 실행을 확인했습니다.")
+                    report_feedback("미리보기에서 앱 실행을 확인했습니다.")
                 else:
                     try:
                         launch_app(command)
                     except OSError:
-                        send("voice_state", action="feedback", text="앱을 열 수 없습니다.")
+                        report_feedback("앱을 열 수 없습니다.")
             if command == "listen" and (voice is None or not voice.is_alive()):
                 voice = threading.Thread(target=listen_once, args=(send, voice_stop), daemon=True)
                 voice.start()
+            acknowledged = result.get("command_id", "")
             stop.wait(0.15)
         if not preview:
             start_explorer()
@@ -293,7 +317,7 @@ def run_shell(*, preview: bool, windowed: bool) -> int:
             url = base + "/boot-shell#session=" + session["session"]
             headers = {"X-Piru-Session": session["session"], "X-Piru-Runner": session["runner"]}
 
-            def send(operation, *, timeout=0.7, **payload):
+            def send(operation, *, timeout=1.5, **payload):
                 result = client.post(base + "/boot-shell/action", headers=headers,
                                      timeout=timeout, json={"operation": operation, **payload})
                 result.raise_for_status()
