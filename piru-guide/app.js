@@ -236,10 +236,12 @@ function renderLesson(page) {
   content.append(masthead);
 
   const hasConceptVisual = Object.hasOwn(conceptTitles, page.id);
+  const hasArchitectureVisual = Object.hasOwn(architectureVisuals, page.id);
   if (hasConceptVisual) content.append(addConceptVisual(page.id));
+  if (hasArchitectureVisual) content.append(renderArchitectureVisual(page.id));
   if (Object.hasOwn(dataFlows, page.id)) {
     content.append(renderDataFlow(dataFlows[page.id]));
-  } else if (!hasConceptVisual && Array.isArray(data.diagram) && data.diagram.length) {
+  } else if (!hasConceptVisual && !hasArchitectureVisual && Array.isArray(data.diagram) && data.diagram.length) {
     const diagram = element("div", "", { class: "lesson-diagram", role: "list", "aria-label": "핵심 실행 흐름" });
     data.diagram.forEach((step, idx) => {
       const box = element("div", "", { class: "diagram-step", role: "listitem" });

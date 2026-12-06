@@ -210,4 +210,11 @@ dialog::backdrop { background: #16232b99; }
   .hero h1 + p { font-size: .92rem; max-width: 13rem; }
   .flow, .course-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+@media (max-width: 24rem) {
+  .topbar { gap: .35rem; padding-inline: .6rem; }
+  .brand { gap: .4rem; min-width: 0; }
+  .brand-mark { flex: none; width: 1.8rem; height: 1.8rem; }
+  .top-actions { gap: .2rem; }
+  .search-trigger, .menu-button { padding-inline: .4rem; gap: .25rem; }
+}
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; } }
