@@ -235,7 +235,9 @@ function renderLesson(page) {
   masthead.append(element("p", page.group, { class: "eyebrow" }), element("h1", page.title, { tabindex: "-1" }), element("p", data.lead, { class: "lead" }));
   content.append(masthead);
 
-  if (Array.isArray(data.diagram) && data.diagram.length) {
+  if (Object.hasOwn(dataFlows, page.id)) {
+    content.append(renderDataFlow(dataFlows[page.id]));
+  } else if (Array.isArray(data.diagram) && data.diagram.length) {
     const diagram = element("div", "", { class: "lesson-diagram", role: "list", "aria-label": "핵심 실행 흐름" });
     data.diagram.forEach((step, idx) => {
       const box = element("div", "", { class: "diagram-step", role: "listitem" });
