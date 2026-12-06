@@ -1,5 +1,35 @@
-// 2026-12-06 source snapshot. Line numbers refer to the source files.
+// 2026-12-06 source snapshot (auto-synced by tools/sync_guide_snippets.py).
 const snippets = {
+  "console-python": [
+    "tools/boot_shell.py",
+    193,
+    "def console_python() -> str:\n    \"\"\"허브용 콘솔 python.exe. 셸은 pythonw.exe(콘솔 없음)로 실행되는데, 콘솔 없는 허브가\n    powershell·cmd·nvidia-smi 같은 콘솔 프로그램을 부르면 그때마다 새 창이 떠 셸을 가립니다.\n    콘솔 python.exe를 CREATE_NO_WINDOW로 띄우면 허브가 '숨은 콘솔'을 갖고 자식들도 그 콘솔을 물려받아 창이 뜨지 않습니다.\"\"\"\n    executable = Path(sys.executable)\n    if executable.name.casefold() == \"pythonw.exe\":\n        console = executable.with_name(\"python.exe\")\n        if console.is_file():\n            return str(console)\n    return str(executable)"
+  ],
+  "datetime-class": [
+    "tools/plugins/datetime_tool.py",
+    10,
+    "class DateTimeTool(BaseTool):\n    @property\n    def name(self) -> str:\n        return \"get_current_datetime\"\n\n    @property\n    def description(self) -> str:\n        return \"현재의 정확한 날짜, 시간, 요일을 조회합니다. 사용자가 '오늘 며칠이야?', '지금 몇 시야?', '무슨 요일이야?' 등을 물어볼 때 사용합니다.\"\n\n    @property\n    def parameters_schema(self) -> Dict[str, Any]:\n        return {\n            \"type\": \"object\",\n            \"properties\": {},\n            \"required\": []\n        }"
+  ],
+  "chat-request": [
+    "server.py",
+    1847,
+    "class ChatRequest(BaseModel):\n    message: str\n    session_id: str = \"default_device\"\n    target_device: Optional[str] = None"
+  ],
+  "gitignore": [
+    ".gitignore",
+    1,
+    "# Python & Environments (라이브러리/가상환경 제외 -> requirements.txt로 재현)\n__pycache__/\n*.py[cod]\n*$py.class\n*.egg-info/\n.venv/\nvenv/\nenv/\n\n# Secrets & Credentials (절대 커밋 금지)\n.env\ndata/credentials.json\ndata/token.json\ndata/email_accounts.json\ndata/mcp_servers.json"
+  ],
+  "server-run": [
+    "server.py",
+    2331,
+    "if __name__ == \"__main__\":\n    import os\n    import socket\n    import sys\n\n    disable_powershell_quick_edit()\n\n    # 이미 커스텀 셸이나 다른 터미널에서 8088 포트로 허브 서버가 실행 중이면 WinError 10013 대신 친절하게 안내\n    try:\n        with socket.create_connection((\"127.0.0.1\", settings.SERVER_PORT), timeout=0.35):\n            print(\n                f\"[{settings.BOT_NAME}] 중앙 허브 서버가 이미 실행 중입니다! \"\n                f\"(http://127.0.0.1:{settings.SERVER_PORT})\"\n            )\n            print(\"브라우저에서 위 주소로 바로 접속하시면 됩니다. (중복 실행을 건너뜁니다.)\")\n            sys.exit(0)\n    except OSError:\n        pass\n\n    import uvicorn\n    no_reload = os.getenv(\"PIRU_NO_RELOAD\", \"\").lower() in (\"1\", \"true\", \"yes\")\n    print(f\"[{settings.BOT_NAME}] 중앙 허브 서버를 시작합니다. (http://{settings.SERVER_HOST}:{settings.SERVER_PORT})\")\n    uvicorn.run(\n        \"server:app\",\n        host=settings.SERVER_HOST,\n        port=settings.SERVER_PORT,\n        reload=not no_reload,\n        reload_dirs=[\"core\", \"tools\"],\n        reload_includes=[\"*.py\"],\n        reload_excludes=[\"*.log\", \"*.txt\", \"*.json\", \"data/*\", \"brain/*\", \"scratch/*\", \"WORK_LOG.txt\", \"PROJECT_PLAN.md\"]\n    )"
+  ],
+  "health-route": [
+    "server.py",
+    1856,
+    "@app.get(\"/health\")\ndef health_check():\n    return {\n        \"status\": \"online\",\n        \"bot_name\": settings.BOT_NAME,\n        \"model\": settings.DEFAULT_MODEL,\n        \"connected_devices\": list(manager.active_connections.keys())\n    }"
+  ],
   "mount": [
     "server.py",
     39,
@@ -9,6 +39,26 @@ const snippets = {
     "server.py",
     2197,
     "@app.post(\"/chat\", dependencies=[Depends(verify_access_token)])\nasync def chat_endpoint(req: ChatRequest, request: Request):\n    from core.permissions import permission_manager, resolve_client_host\n    client_host = resolve_client_host(request.client.host if request.client else \"\", request.headers)\n    permission_manager.register_session(req.session_id, client_host=client_host)\n    if req.target_device and req.target_device in manager.active_connections and req.target_device != req.session_id:\n        await manager.send_to_device(req.target_device, {\n            \"type\": \"device_command\",\n            \"from_device\": req.session_id,\n            \"message\": req.message,\n        })\n    reply = await brain.think_and_reply(req.message, session_id=req.session_id)\n    return {\"reply\": reply, \"target_device\": req.target_device or req.session_id}"
+  ],
+  "ws-open": [
+    "server.py",
+    1647,
+    "            function connectWebSocket() {\n                ws = new WebSocket(wsUrl);\n\n                ws.onopen = () => {\n                    console.log(\"[Piru WebSocket] 서버 연결 성공\");\n                    if (connBadge) {\n                        connBadge.textContent = \"Online\";\n                        connBadge.style.color = \"#3fb950\";\n                    }\n                };"
+  ],
+  "ws-send": [
+    "server.py",
+    1819,
+    "                // 웹소켓 메시지 전송\n                ws.send(JSON.stringify({ message: text, thread_id: activeThreadId }));\n                userInput.value = \"\";\n                currentPiruMsgElement = null;"
+  ],
+  "ws-thread": [
+    "server.py",
+    2281,
+    "            user_msg = data.get(\"message\", \"\").strip()\n            target_device = data.get(\"target_device\")\n            # [5-7] 클라이언트가 보고 있는 스레드로 맥락을 맞춤 (탭 여러 개·재접속 시에도 일관성 유지)\n            if user_msg and data.get(\"thread_id\"):\n                memory.set_active_thread(device_id, str(data.get(\"thread_id\")))"
+  ],
+  "ws-display": [
+    "server.py",
+    1684,
+    "                    if (data.type === \"stream_chunk\") {\n                        if (!currentPiruMsgElement) {\n                            currentPiruMsgElement = document.createElement(\"div\");\n                            currentPiruMsgElement.className = \"message piru-msg\";\n                            currentPiruRawText = \"\";\n                            chatBox.appendChild(currentPiruMsgElement);\n                        }\n                        currentPiruRawText += data.chunk;\n                        currentPiruMsgElement.innerHTML = `<div class=\"piru-label\">피루 (Piru)</div>` + renderSafeMarkdown(currentPiruRawText);\n                        chatBox.scrollTop = chatBox.scrollHeight;\n                    } else if (data.type === \"stream_end\") {\n                        const spokenText = currentPiruRawText;\n                        currentPiruMsgElement = null;\n                        currentPiruRawText = \"\";\n                        sendBtn.disabled = false;\n                        userInput.disabled = false;\n                        stopBtn.style.display = \"none\";\n                        userInput.focus();"
   ],
   "collect": [
     "core/brain.py",
@@ -28,7 +78,17 @@ const snippets = {
   "model": [
     "core/brain.py",
     50,
-    "    def record_failure(self, model: str, error_msg: str):\n        now = time.time()\n        # HTTP 상태 코드 404 정밀 감지 (문자열 내 우연한 404 숫자 오탐 방지)\n        if \"'code': 404\" in error_msg or '\"code\": 404' in error_msg or \"NOT_FOUND\" in error_msg:\n            self.cooldowns[model] = now + 86400\n            self.status_notes[model] = \"DEPRECATED (404)\"\n            print(f\"[ModelHealth] '{model}' 만료 감지 -> 24시간 비활성화\")\n        elif \"'code': 429\" in error_msg or '\"code\": 429' in error_msg or \"RESOURCE_EXHAUSTED\" in error_msg or \"429\" in error_msg:\n            # 429 쿼터 한도 초과는 60초간 일시 쿨다운\n            self.cooldowns[model] = now + 60\n            self.status_notes[model] = \"QUOTA_EXHAUSTED (429)\"\n            print(f\"[ModelHealth] '{model}' 429 쿼터 초과 -> 60초간 서킷 쿨다운\")\n        elif \"'code': 503\" in error_msg or '\"code\": 503' in error_msg or \"UNAVAILABLE\" in error_msg or \"503\" in error_msg:\n            # 503 서버 과부하는 30초간 우회 격리\n            self.cooldowns[model] = now + 30\n            self.status_notes[model] = \"SERVER_OVERLOAD (503)\"\n            print(f\"[ModelHealth] '{model}' 503 과부하 감지 -> 30초간 우회 쿨다운\")\n        else:\n            self.cooldowns[model] = now + 15\n            self.status_notes[model] = \"TEMPORARY_ERROR\"\n\n    def get_ranked_models(self) -> List[str]:\n        now = time.time()\n        # 1군: 쿨다운이 지난 건강한 모델군 (원래 우선순위 유지)\n        healthy = [m for m in self.base_models if self.cooldowns.get(m, 0) <= now]\n        # 2군: 아직 쿨다운 중인 모델군 (쿨다운 해제 임박 순)\n        in_cooldown = [m for m in self.base_models if self.cooldowns.get(m, 0) > now]\n        in_cooldown.sort(key=lambda m: self.cooldowns.get(m, 0))\n\n        ranked = healthy + in_cooldown\n        return ranked"
+    "    def record_failure(self, model: str, error_msg: str):\n        now = time.time()\n        # HTTP 상태 코드 404 정밀 감지 (문자열 내 우연한 404 숫자 오탐 방지)\n        if \"'code': 404\" in error_msg or '\"code\": 404' in error_msg or \"NOT_FOUND\" in error_msg:\n            self.cooldowns[model] = now + 86400\n            self.status_notes[model] = \"DEPRECATED (404)\"\n            print(f\"[ModelHealth] '{model}' 만료 감지 -> 24시간 비활성화\")\n        elif \"'code': 429\" in error_msg or '\"code\": 429' in error_msg or \"RESOURCE_EXHAUSTED\" in error_msg or \"429\" in error_msg:\n            # 429 쿼터 한도 초과는 60초간 일시 쿨다운\n            self.cooldowns[model] = now + 60\n            self.status_notes[model] = \"QUOTA_EXHAUSTED (429)\"\n            print(f\"[ModelHealth] '{model}' 429 쿼터 초과 -> 60초간 서킷 쿨다운\")\n        elif \"'code': 503\" in error_msg or '\"code\": 503' in error_msg or \"UNAVAILABLE\" in error_msg or \"503\" in error_msg:\n            # 503 서버 과부하는 30초간 우회 격리\n            self.cooldowns[model] = now + 30\n            self.status_notes[model] = \"SERVER_OVERLOAD (503)\"\n            print(f\"[ModelHealth] '{model}' 503 과부하 감지 -> 30초간 우회 쿨다운\")\n        else:\n            self.cooldowns[model] = now + 15\n            self.status_notes[model] = \"TEMPORARY_ERROR\"\n\n    def get_ranked_models(self) -> List[str]:\n        now = time.time()\n        # 1군: 쿨다운이 지난 건강한 모델군 (원래 우선순위 유지)\n        healthy = [m for m in self.base_models if self.cooldowns.get(m, 0) <= now]\n        # 2군: 아직 쿨다운 중인 모델군 (쿨다운 해제 임박 순)\n        in_cooldown = [m for m in self.base_models if self.cooldowns.get(m, 0) > now]\n        in_cooldown.sort(key=lambda m: self.cooldowns.get(m, 0))\n"
+  ],
+  "tier2-failover": [
+    "core/brain.py",
+    474,
+    "        # Tier 2: 타사 클라우드 백업 (1순위 Groq -> 2순위 OpenRouter 순차 시도)\n        prev_tier = \"tier1_gemini\"\n        prev_model = t1_model\n        for provider in settings.get_tier2_providers():\n            tier2_attempted = True\n            p_name = provider[\"name\"]\n            p_model = provider[\"model\"]\n            last_t2_model = p_model\n            print(f\"[Emergency Brain - {p_name}] 예비 클라우드 '{p_model}' 전환 시도\")\n            ok, reply, tool_notices = await self._run_openai_tier_fallback(\n                tier_name=p_name,\n                base_url=provider[\"base_url\"],\n                api_key=provider[\"api_key\"],\n                model=p_model,\n                user_message=user_message,\n                session_id=session_id,\n                timeout=20.0,\n            )\n            llm_telemetry.record_failover(\n                from_tier=prev_tier, to_tier=\"tier2_cloud\",\n                from_model=prev_model, to_model=p_model,\n                reason=f\"{prev_tier} 응답 실패/과부하 -> {p_name} 전환\", stage=\"chat\", resolved=ok,\n            )\n            if ok:\n                notices.append(f\"*(구글 Gemini 연결 지연으로 예비 클라우드 {p_name}('{p_model}')로 전환했습니다.)*\\n\\n\")\n                notices.extend(tool_notices)\n                return True, reply, notices\n            prev_tier = \"tier2_cloud\"\n            prev_model = p_model\n"
+  ],
+  "monitor-data": [
+    "server.py",
+    240,
+    "@app.get(\"/monitor/data\", dependencies=[Depends(verify_access_token)])\ndef llm_monitor_data(days: int = 14):\n    \"\"\"최근 N일간의 LLM 호출량, 토큰, 예상 API 비용, 평균 응답속도, 실시간 서킷 브레이커 및 Failover 이력을 반환합니다.\"\"\"\n    from core.llm_telemetry import llm_telemetry\n    from core.brain import model_health_manager\n\n    summary = llm_telemetry.get_dashboard_summary(days=days)\n    import os as _os\n    summary[\"billing_tier\"] = _os.getenv(\"GEMINI_BILLING_TIER\", \"free\").strip().lower()\n    t2_providers = settings.get_tier2_providers()\n    summary[\"live_health\"] = {\n        \"tier1_models\": model_health_manager.get_health_snapshot(),\n        \"tier2_configured\": bool(t2_providers),\n        \"tier2_model\": \" → \".join(f\"{p['name'].split()[-1]}:{p['model']}\" for p in t2_providers) if t2_providers else \"\",\n        \"tier2_providers\": [f\"{p['name']}: {p['model']}\" for p in t2_providers],\n        \"tier3_ollama_enabled\": bool(settings.OLLAMA_ENABLED),\n        \"tier3_model\": settings.OLLAMA_MODEL if settings.OLLAMA_ENABLED else \"\",\n    }"
   ],
   "node-response": [
     "core/node_rpc.py",
@@ -60,6 +120,11 @@ const snippets = {
     336,
     "        try:\n            print(f\"\\n[Tool Execution] 피루가 도구를 실행합니다: '{tool_name}' (인자: {args})\")\n            result = await tool.execute(**args)\n            ok = not (isinstance(result, dict) and str(result.get(\"status\", \"\")).lower() in (\"error\", \"failed\", \"fail\"))\n            return result\n        except Exception as e:\n            return f\"도구 실행 중 오류가 발생했습니다: {str(e)}\"\n        finally:\n            if presence is not None:\n                try:\n                    presence.end(token, ok=ok)"
   ],
+  "clock": [
+    "tools/plugins/datetime_tool.py",
+    27,
+    "    async def execute(self, **kwargs) -> Dict[str, str]:\n        now = datetime.now()\n        weekdays = [\"월요일\", \"화요일\", \"수요일\", \"목요일\", \"금요일\", \"토요일\", \"일요일\"]\n        weekday_str = weekdays[now.weekday()]\n        \n        return {\n            \"datetime\": now.strftime(\"%Y년 %m월 %d일 %H시 %M분 %S초\"),\n            \"date\": now.strftime(\"%Y-%m-%d\"),\n            \"time\": now.strftime(\"%H:%M:%S\"),\n            \"weekday\": weekday_str\n        }"
+  ],
   "briefing": [
     "core/workflows/daily_briefing_flow.py",
     92,
@@ -68,22 +133,32 @@ const snippets = {
   "gate-brain": [
     "core/brain.py",
     900,
-    "            perm = permission_manager.check(session_id, tool_name, tool_args)\n            if not perm[\"allowed\"]:\n                yield perm[\"block_message\"]\n                memory.append_turn(session_id, \"user\", user_message)\n                memory.append_turn(session_id, \"model\", perm[\"block_message\"])\n                return\n\n            # [Track 2 안전 확인 게이트] 외부 영향/고위험 동작은 실행 전 사용자의 승인 요청\n            if safe_action_guard.is_high_risk(tool_name, tool_args):\n                gate_prompt = safe_action_guard.stage_action(session_id, tool_name, tool_args)\n                yield gate_prompt\n                # 주의: 게이트 원문을 memory에 저장하지 않아 다음 턴에 LLM이 게이트를 말로 흉내 내며 도구 호출을 생략하는 버그 원천 차단\n                return\n\n            yield f\"*(도구 '{tool_name}' 실행 중...)*\\n\\n\"\n            tool_result = await registry.execute_tool(tool_name, tool_args)"
+    "            perm = permission_manager.check(session_id, tool_name, tool_args)\n            if not perm[\"allowed\"]:\n                yield perm[\"block_message\"]\n                memory.append_turn(session_id, \"user\", user_message)\n                memory.append_turn(session_id, \"model\", perm[\"block_message\"])\n                return\n\n            # [Track 2 안전 확인 게이트] 외부 영향/고위험 동작은 실행 전 사용자의 승인 요청\n            if safe_action_guard.is_high_risk(tool_name, tool_args):\n                gate_prompt = safe_action_guard.stage_action(session_id, tool_name, tool_args)\n                yield gate_prompt\n                # 주의: 게이트 원문을 memory에 저장하지 않아 다음 턴에 LLM이 게이트를 말로 흉내 내며 도구 호출을 생략하는 버그 원천 차단\n                return\n\n            yield f\"*(도구 '{tool_name}' 실행 중...)*\\n\\n\"\n            tool_result = await registry.execute_tool(tool_name, tool_args)\n\n            # [보안] 외부 웹페이지·화면 본문은 간접 프롬프트 인젝션 방어를 위해 신뢰 불가 태그로 격리"
   ],
   "gate-confirm": [
     "core/workflows/safe_action_guard.py",
     196,
-    "        pending = self.take_pending(session_id)\n        if not pending:\n            return False, \"\"\n\n        normalized = (user_message or \"\").strip().lower().rstrip(\".!?~\")\n        if normalized in CONFIRM_WORDS:\n            from tools.registry import registry\n\n            result = await registry.execute_tool(pending.tool_name, pending.tool_args)\n            if isinstance(result, dict):\n                msg = result.get(\"message\") or result.get(\"summary\") or str(result)\n            else:\n                msg = str(result)\n            return True, f\"*(안전 게이트 승인 완료 → '{pending.tool_name}' 실행)*\\n\\n요청하신 작업을 완료했습니다.\\n{msg}\"\n\n        if normalized in CANCEL_WORDS:\n            return True, \"보류 중이던 작업을 안전하게 취소했습니다.\""
+    "        pending = self.take_pending(session_id)\n        if not pending:\n            return False, \"\"\n\n        normalized = (user_message or \"\").strip().lower().rstrip(\".!?~\")\n        if normalized in CONFIRM_WORDS:\n            from tools.registry import registry\n\n            result = await registry.execute_tool(pending.tool_name, pending.tool_args)\n            if isinstance(result, dict):\n                msg = result.get(\"message\") or result.get(\"summary\") or str(result)\n            else:\n                msg = str(result)\n            return True, f\"*(안전 게이트 승인 완료 → '{pending.tool_name}' 실행)*\\n\\n요청하신 작업을 완료했습니다.\\n{msg}\"\n\n        if normalized in CANCEL_WORDS:\n            return True, \"보류 중이던 작업을 안전하게 취소했습니다.\"\n\n        # 전혀 다른 대화를 시작하면 오래된 보류 작업을 해제하고 정상 흐름으로 넘김"
+  ],
+  "permissions-check": [
+    "core/permissions.py",
+    272,
+    "    def check(\n        self,\n        session_id: str,\n        tool_name: str,\n        tool_args: Optional[Dict[str, Any]] = None,\n    ) -> Dict[str, Any]:\n        \"\"\"세션의 접점 권한으로 해당 도구 호출이 허용되는지 검사합니다.\"\"\"\n        surface, current_tier = self.get_session_tier(session_id)\n        risk = classify_tool_risk(tool_name, tool_args)\n        req_tier = required_tier_for_risk(risk)\n\n        # 정책 변경(permission_policy set_policy/reset)은 오직 pc_local에서만 허용.\n        # pc_local에서는 등급과 무관하게 항상 허용 → pc_local을 낮춰도 스스로 잠기지 않음\n        if tool_name == \"permission_policy\" and risk == \"high_risk\":\n            allowed = surface == \"pc_local\"\n            reason = \"\" if allowed else \"권한 정책 변경은 보안상 PC 로컬(pc_local)에서만 수행할 수 있습니다.\"\n        else:\n            allowed = TIER_LEVELS.get(current_tier, 1) >= TIER_LEVELS.get(req_tier, 3)\n            reason = \"\" if allowed else (\n                f\"현재 접점 `{SURFACE_LABELS.get(surface, surface)}`의 권한 등급은 \"\n                f\"**{TIER_LABELS.get(current_tier, current_tier)}**이며, \"\n                f\"`{tool_name}`({risk}) 실행에는 **{TIER_LABELS.get(req_tier, req_tier)}** 이상이 필요합니다.\"\n            )\n\n        if not allowed:"
+  ],
+  "mcp-adapter": [
+    "core/mcp_client.py",
+    267,
+    "class MCPToolAdapter(BaseTool):\n    \"\"\"외부 MCP 서버의 개별 도구를 피루 표준 BaseTool로 감싸는 어댑터\"\"\"\n\n    def __init__(\n        self,\n        server_name: str,\n        remote_tool_name: str,\n        description: str,\n        input_schema: Dict[str, Any],\n        connection: Any,\n    ):\n        super().__init__()\n        self._server_name = server_name\n        self._remote_name = remote_tool_name\n        self._local_name = sanitize_tool_identifier(server_name, remote_tool_name)\n        self._description = f\"[MCP:{server_name}] {description or remote_tool_name}\"\n        self._schema = sanitize_json_schema_for_gemini(input_schema)\n        self._conn = connection\n\n    @property\n    def name(self) -> str:\n        return self._local_name\n\n    @property\n    def description(self) -> str:\n        return self._description\n\n    @property\n    def parameters_schema(self) -> Dict[str, Any]:\n        return self._schema\n\n    async def execute(self, **kwargs) -> Dict[str, Any]:\n        try:\n            raw_res = await self._conn.call_tool(self._remote_name, kwargs)\n            return {\n                \"status\": \"error\" if raw_res.get(\"isError\") else \"success\",\n                \"mcp_server\": self._server_name,\n                \"mcp_tool\": self._remote_name,\n                \"content\": wrap_untrusted_mcp_result(self._server_name, self._remote_name, raw_res),\n            }\n        except Exception as e:\n            return {\n                \"status\": \"error\",\n                \"mcp_server\": self._server_name,\n                \"mcp_tool\": self._remote_name,\n                \"message\": f\"MCP 도구 실행 실패 ({self._server_name}/{self._remote_name}): {e}\",\n            }"
   ],
   "worker": [
     "core/subagents/manager.py",
     80,
-    "        worker_cls = WORKER_CLASSES.get(worker_name)\n        if not worker_cls:\n            return SubAgentResult(worker_name, \"failed\", f\"알 수 없는 워커: {worker_name}\", 0.0)\n\n        await event_bus.publish(\n            topic=\"subagent.started\",\n            source=worker_name,\n            payload={\"task\": task[:200]},\n            session_id=session_id,\n        )\n\n        worker = worker_cls()\n        try:\n            result = await worker.execute_lifecycle(task, llm_call)\n        finally:\n            # 작업 완료 즉시 인스턴스 참조 해제 (Ephemeral Teardown)\n            del worker\n\n        if notify_event_bus:\n            await event_bus.publish(\n                topic=\"subagent.completed\",\n                source=worker_name,\n                payload={\n                    \"status\": result.status,\n                    \"elapsed_sec\": result.elapsed_sec,\n                    \"summary\": result.summary[:1000],\n                },\n                session_id=session_id,\n            )\n        return result"
+    "        worker_cls = WORKER_CLASSES.get(worker_name)\n        if not worker_cls:\n            return SubAgentResult(worker_name, \"failed\", f\"알 수 없는 워커: {worker_name}\", 0.0)\n\n        await event_bus.publish(\n            topic=\"subagent.started\",\n            source=worker_name,\n            payload={\"task\": task[:200]},\n            session_id=session_id,\n        )\n\n        worker = worker_cls()\n        try:\n            result = await worker.execute_lifecycle(task, llm_call)\n        finally:\n            # 작업 완료 즉시 인스턴스 참조 해제 (Ephemeral Teardown)\n            del worker\n\n        if notify_event_bus:\n            await event_bus.publish(\n                topic=\"subagent.completed\",\n                source=worker_name,\n                payload={\n                    \"status\": result.status,\n                    \"elapsed_sec\": result.elapsed_sec,\n                    \"summary\": result.summary[:1000],\n                },\n                session_id=session_id,"
   ],
   "boot": [
     "tools/boot_shell.py",
     518,
-    "    if os.name != \"nt\":\n        raise OSError(\"Windows 전용입니다.\")\n    escape = threading.Event()\n    key = secrets.token_urlsafe(24) if preview else settings.PIRU_ACCESS_TOKEN\n    listener = server = thread = None\n    if preview:\n        listener, server, thread = start_preview(key)\n    elif not _is_hub_port_open(settings.SERVER_PORT):\n        # 중앙 허브(server.py)는 백그라운드에서 병렬 워밍업하고, 초경량 셸 서버로 1초 내 즉시 화면 표시\n        start_hub()\n        listener, server, thread = start_fast_shell_server()\n    base = f\"http://127.0.0.1:{listener.getsockname()[1] if listener else settings.SERVER_PORT}\"\n    try:\n        with (nullcontext() if preview else GlobalEscape(escape)), httpx.Client(timeout=0.7, trust_env=False) as client:\n            def register():\n                return client.post(\n                    base + \"/boot-shell/action\", json={\"operation\": \"register\"},\n                    headers={\"X-Piru-Runner\": \"register\", **({\"Authorization\": f\"Bearer {key}\"} if key else {})},\n                )"
+    "    if os.name != \"nt\":\n        raise OSError(\"Windows 전용입니다.\")\n    escape = threading.Event()\n    key = secrets.token_urlsafe(24) if preview else settings.PIRU_ACCESS_TOKEN\n    listener = server = thread = None\n    if preview:\n        listener, server, thread = start_preview(key)\n    elif not _is_hub_port_open(settings.SERVER_PORT):\n        # 중앙 허브(server.py)는 백그라운드에서 병렬 워밍업하고, 초경량 셸 서버로 1초 내 즉시 화면 표시\n        start_hub()\n        listener, server, thread = start_fast_shell_server()\n    base = f\"http://127.0.0.1:{listener.getsockname()[1] if listener else settings.SERVER_PORT}\"\n    try:\n        with (nullcontext() if preview else GlobalEscape(escape)), httpx.Client(timeout=0.7, trust_env=False) as client:\n            def register():\n                return client.post(\n                    base + \"/boot-shell/action\", json={\"operation\": \"register\"},\n                    headers={\"X-Piru-Runner\": \"register\", **({\"Authorization\": f\"Bearer {key}\"} if key else {})},\n                )\n\n            try:"
   ],
   "intro": [
     "core/boot_shell_assets/intro.js",
@@ -98,7 +173,7 @@ const snippets = {
   "stt": [
     "voice/stt.py",
     164,
-    "    def transcribe(self, audio_16k: np.ndarray) -> str:\n        \"\"\"1순위 Gemini Native Audio STT -> 실패/오프라인 시 2순위 로컬 faster-whisper 자동 폴백\"\"\"\n        sig = np.asarray(audio_16k, dtype=np.float32).flatten()\n        if sig.size < 4000:\n            return \"\"\n\n        # 1순위: Gemini 멀티모달 네이티브 음성 인식\n        gemini_text = self._transcribe_gemini(sig)\n        if gemini_text is not None:\n            return gemini_text\n\n        # 2순위: 오프라인 로컬 Whisper 백업\n        print(\"[PiruSTT] Gemini 오디오 전사 불가 -> 오프라인 로컬 Whisper 폴백 전환\")\n        return self._transcribe_whisper_offline(sig)"
+    "    def transcribe(self, audio_16k: np.ndarray) -> str:\n        \"\"\"1순위 Gemini Native Audio STT -> 실패/오프라인 시 2순위 로컬 faster-whisper 자동 폴백\"\"\"\n        sig = np.asarray(audio_16k, dtype=np.float32).flatten()\n        if sig.size < 4000:\n            return \"\"\n\n        # 1순위: Gemini 멀티모달 네이티브 음성 인식\n        gemini_text = self._transcribe_gemini(sig)\n        if gemini_text is not None:\n            return gemini_text\n\n        # 2순위: 오프라인 로컬 Whisper 백업\n        print(\"[PiruSTT] Gemini 오디오 전사 불가 -> 오프라인 로컬 Whisper 폴백 전환\")\n        return self._transcribe_whisper_offline(sig)\n"
   ],
   "cache": [
     "core/boot_shell_ui.py",
@@ -108,32 +183,7 @@ const snippets = {
   "tts": [
     "core/boot_shell_ui.py",
     381,
-    "        with tempfile.TemporaryDirectory(prefix=\"piru-greeting-\") as directory:\n            wav = Path(directory) / \"greeting.wav\"\n            voice = PiruTTS(follow_mode=False, gemini_model=DEFAULT_GEMINI_TTS_MODEL,\n                            gemini_voice=GREETING_GEMINI_VOICE, gemini_style=DEFAULT_GEMINI_TTS_STYLE)\n            audio = b\"\"\n            try:\n                if await voice.synthesize_gemini_wav(text, wav, timeout=16):\n                    audio = await asyncio.to_thread(wav.read_bytes)\n            except OSError:\n                pass\n            if audio.startswith(b\"RIFF\") and audio[8:12] == b\"WAVE\":\n                await asyncio.to_thread(_write_greeting, wav_cache, gemini_key, audio, \"[]\")\n                return Response(audio, media_type=\"audio/wav\", headers={\n                    **gemini_headers, **await split_headers(audio), \"X-Piru-Greeting-Source\": \"gemini-live\"})\n\n            key = _greeting_key(\"edge\", GREETING_VOICE, GREETING_RATE, GREETING_PITCH, text)\n            cached = await asyncio.to_thread(_read_greeting, greeting_cache, key)\n            if cached is not None:\n                audio, marks = cached\n                return Response(audio, media_type=\"audio/mpeg\", headers={**edge_headers, \"X-Piru-Greeting-Source\": \"edge-cache\", \"X-Piru-Speech-Marks\": marks})"
-  ],
-  "memory": [
-    "core/memory.py",
-    44,
-    "    def save(self):\n        \"\"\"원자적 저장(.tmp -> replace)으로 동시 쓰기·강제 종료 시 JSON 손실을 방지합니다.\"\"\"\n        with _mem_lock:\n            try:\n                tmp = MEMORY_FILE.with_suffix(\".json.tmp\")\n                with open(tmp, \"w\", encoding=\"utf-8\") as f:\n                    json.dump(self.data, f, ensure_ascii=False, indent=2)\n                tmp.replace(MEMORY_FILE)\n            except Exception as e:\n                print(f\"[MemoryManager Error] 메모리 저장 실패: {e}\")"
-  ],
-  "config": [
-    "core/config.py",
-    10,
-    "# 프로젝트 루트 디렉터리 경로 (.env 파일 위치)\nBASE_DIR = Path(__file__).resolve().parent.parent\n\n# .env 파일 로드\nload_dotenv(BASE_DIR / \".env\")\n\nclass Settings:\n    # 비서 및 사용자 기본 정보 (개인정보 보호를 위해 실제 이름/호칭은 .env에서만 설정)\n    BOT_NAME: str = os.getenv(\"BOT_NAME\", \"피루 (Piru)\")\n    USER_NAME: str = os.getenv(\"USER_NAME\", \"사용자\").strip() or \"사용자\"\n    USER_CALL_NAME: str = os.getenv(\"USER_CALL_NAME\", \"사용자님\").strip() or \"사용자님\"\n    USER_GOAL: str = os.getenv(\"USER_GOAL\", \"\").strip()"
-  ],
-  "token": [
-    "server.py",
-    45,
-    "def verify_access_token(request: Request) -> None:\n    \"\"\"PIRU_ACCESS_TOKEN이 설정된 경우 Bearer 헤더 또는 ?token= 쿼리를 검증합니다.\"\"\"\n    expected = settings.PIRU_ACCESS_TOKEN\n    if not expected:\n        return\n    auth_header = request.headers.get(\"Authorization\", \"\")\n    bearer = auth_header[7:].strip() if auth_header.startswith(\"Bearer \") else \"\"\n    query_token = request.query_params.get(\"token\", \"\").strip()\n    if bearer != expected and query_token != expected:\n        raise HTTPException(status_code=401, detail=\"유효한 PIRU_ACCESS_TOKEN이 필요합니다.\")"
-  ],
-  "test": [
-    "tests/test_boot_shell.py",
-    27,
-    "def load_tests(loader, suite, pattern):\n    # 일반 unittest 실행도 프로젝트의 data/ 대신 복제한 임시 루트를 사용합니다.\n    if os.environ.get(\"PIRU_BOOT_TEST_ROOT\") == str(PROJECT) and not (PROJECT / \".env\").exists():\n        return suite\n\n    def isolated():\n        with tempfile.TemporaryDirectory(prefix=\"piru-boot-tests-\") as directory:\n            root = Path(directory)\n            for name in (\"core\", \"tools\", \"voice\", \"tests\"):\n                shutil.copytree(PROJECT / name, root / name, ignore=shutil.ignore_patterns(\"__pycache__\"))\n            for name in (\"server.py\", \"setup_boot_shell.py\"):\n                shutil.copy2(PROJECT / name, root / name)\n            env = {**os.environ, \"PIRU_BOOT_TEST_ROOT\": str(root), \"PYTHONUTF8\": \"1\", \"GEMINI_API_KEY\": \"\"}\n            env.pop(\"PYTHONPATH\", None)\n            result = subprocess.run(\n                [sys.executable, \"-m\", \"unittest\", \"discover\", \"-s\", \"tests\", \"-p\", \"test_boot_shell.py\", \"-v\"],\n                cwd=root, env=env, capture_output=True, encoding=\"utf-8\", timeout=90,\n            )\n            if result.returncode:\n                raise AssertionError(result.stdout + result.stderr)\n            print(result.stderr)"
-  ],
-  "clock": [
-    "tools/plugins/datetime_tool.py",
-    27,
-    "    async def execute(self, **kwargs) -> Dict[str, str]:\n        now = datetime.now()\n        weekdays = [\"월요일\", \"화요일\", \"수요일\", \"목요일\", \"금요일\", \"토요일\", \"일요일\"]\n        weekday_str = weekdays[now.weekday()]\n\n        return {\n            \"datetime\": now.strftime(\"%Y년 %m월 %d일 %H시 %M분 %S초\"),\n            \"date\": now.strftime(\"%Y-%m-%d\"),\n            \"time\": now.strftime(\"%H:%M:%S\"),\n            \"weekday\": weekday_str\n        }"
+    "        with tempfile.TemporaryDirectory(prefix=\"piru-greeting-\") as directory:\n            wav = Path(directory) / \"greeting.wav\"\n            voice = PiruTTS(follow_mode=False, gemini_model=DEFAULT_GEMINI_TTS_MODEL,\n                            gemini_voice=GREETING_GEMINI_VOICE, gemini_style=DEFAULT_GEMINI_TTS_STYLE)\n            audio = b\"\"\n            try:\n                if await voice.synthesize_gemini_wav(text, wav, timeout=16):\n                    audio = await asyncio.to_thread(wav.read_bytes)\n            except OSError:\n                pass\n            if audio.startswith(b\"RIFF\") and audio[8:12] == b\"WAVE\":\n                await asyncio.to_thread(_write_greeting, wav_cache, gemini_key, audio, \"[]\")\n                return Response(audio, media_type=\"audio/wav\", headers={\n                    **gemini_headers, **await split_headers(audio), \"X-Piru-Greeting-Source\": \"gemini-live\"})\n\n            key = _greeting_key(\"edge\", GREETING_VOICE, GREETING_RATE, GREETING_PITCH, text)\n            cached = await asyncio.to_thread(_read_greeting, greeting_cache, key)\n            if cached is not None:\n                audio, marks = cached\n                return Response(audio, media_type=\"audio/mpeg\", headers={**edge_headers, \"X-Piru-Greeting-Source\": \"edge-cache\", \"X-Piru-Speech-Marks\": marks})\n"
   ],
   "tts-sdk": [
     "voice/tts.py",
@@ -144,5 +194,65 @@ const snippets = {
     "voice/tts.py",
     375,
     "    async def synthesize_gemini_wav(self, text: str, output_path: Path, *, timeout: float = 15.0) -> bool:\n        \"\"\"Gemini 2.5 Native TTS(기본 Kore 중음)로 자연스러운 24kHz WAV 파일을 생성합니다.\"\"\"\n        global _gemini_tts_cooldown_until\n        if time.monotonic() < _gemini_tts_cooldown_until:\n            return False\n        try:\n            return await asyncio.wait_for(\n                asyncio.to_thread(self._synthesize_gemini_sync, text, output_path),\n                timeout=timeout,\n            )\n        except Exception as e:\n            err = str(e)\n            if \"429\" in err or \"RESOURCE_EXHAUSTED\" in err:\n                _gemini_tts_cooldown_until = time.monotonic() + GEMINI_TTS_429_COOLDOWN_SEC\n                print(\"[PiruTTS Fallback] Gemini TTS 일일/분당 한도 초과(429) -> 5분간 불필요한 재시도 생략 후 Edge-TTS 전환\")"
+  ],
+  "gpu-guard": [
+    "core/tts_gpu_guard.py",
+    338,
+    "    def _detect_heavy_reason(self, snap: GPUSnapshot) -> tuple[str, bool]:\n        \"\"\"(무거운 작업 사유, 즉시 중단 필요 여부)를 반환합니다.\"\"\"\n        if snap.heavy_processes:\n            return f\"무거운 앱 감지 ({', '.join(snap.heavy_processes[:3])})\", True\n        if snap.other_cuda_mb >= self.other_cuda_pause_mb:\n            apps = \", \".join(snap.other_cuda_apps[:2]) or \"외부 CUDA 앱\"\n            return f\"외부 GPU 연산 감지 ({apps}, {snap.other_cuda_mb}MB)\", True\n        if snap.free_mb <= self.urgent_free_mb:\n            return f\"GPU 여유 VRAM 부족 ({snap.free_mb}MB 남음)\", True\n        if snap.free_mb <= self.pause_free_mb:\n            return f\"GPU 여유 VRAM 저하 ({snap.free_mb}MB 남음)\", False\n        return \"\", False\n"
+  ],
+  "gpu-yield": [
+    "core/tts_gpu_guard.py",
+    375,
+    "        # Case 1: Qwen3 서버가 켜져 있을 때 -> 무거운 작업 감지 시 자동 양보\n        if online:\n            self._startup_attempted = True\n            self._free_since = None\n            if heavy_reason:\n                self._busy_streak += 1\n                if urgent or self._busy_streak >= 2:\n                    self._do_stop()\n                    self.auto_paused = True\n                    self.paused_reason = heavy_reason\n                    self._busy_streak = 0\n                    self._last_action = \"auto_pause\"\n                    self._last_action_at = t\n                    print(f\"[TTSGPUGuard] {heavy_reason} -> Qwen3-TTS 자동 일시중지 (VRAM 양보)\")\n                    return \"auto_pause\"\n                return \"busy_watching\"\n            self._busy_streak = 0\n            self.auto_paused = False\n            self.paused_reason = \"\"\n            return \"running\""
+  ],
+  "memory": [
+    "core/memory.py",
+    44,
+    "    def save(self):\n        \"\"\"원자적 저장(.tmp -> replace)으로 동시 쓰기·강제 종료 시 JSON 손실을 방지합니다.\"\"\"\n        with _mem_lock:\n            try:\n                tmp = MEMORY_FILE.with_suffix(\".json.tmp\")\n                with open(tmp, \"w\", encoding=\"utf-8\") as f:\n                    json.dump(self.data, f, ensure_ascii=False, indent=2)\n                tmp.replace(MEMORY_FILE)\n            except Exception as e:\n                print(f\"[MemoryManager Error] 메모리 저장 실패: {e}\")"
+  ],
+  "archive-schema": [
+    "core/conversation_archive.py",
+    97,
+    "                CREATE TABLE IF NOT EXISTS threads (\n                    id TEXT PRIMARY KEY,\n                    title TEXT NOT NULL,\n                    topic TEXT NOT NULL DEFAULT 'etc',\n                    created_ts REAL NOT NULL,\n                    updated_ts REAL NOT NULL,\n                    archived INTEGER NOT NULL DEFAULT 0,\n                    auto_title INTEGER NOT NULL DEFAULT 1,\n                    context_from INTEGER NOT NULL DEFAULT 0\n                );\n                CREATE TABLE IF NOT EXISTS messages (\n                    id INTEGER PRIMARY KEY AUTOINCREMENT,\n                    thread_id TEXT NOT NULL,\n                    role TEXT NOT NULL,\n                    text TEXT NOT NULL,\n                    device TEXT NOT NULL DEFAULT '',\n                    ts REAL NOT NULL\n                );\n                CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(thread_id, id);"
+  ],
+  "archive-save": [
+    "core/conversation_archive.py",
+    206,
+    "    def add_message(self, thread_id: str, role: str, text: str, device: str = \"\", ts: Optional[float] = None) -> int:\n        th = self.get_thread(thread_id)\n        if not th:\n            thread_id, th = MAIN_THREAD_ID, self.get_thread(MAIN_THREAD_ID)\n        now = ts or time.time()\n        body = (text or \"\")[:MAX_MESSAGE_CHARS]\n        with self._lock:\n            cur = self._conn.execute(\n                \"INSERT INTO messages(thread_id, role, text, device, ts) VALUES (?,?,?,?,?)\",\n                (thread_id, role, body, device or \"\", now),\n            )\n            if th[\"auto_title\"] and role == \"user\" and body.strip():\n                self._conn.execute(\"UPDATE threads SET title=?, auto_title=0, updated_ts=? WHERE id=?\", (auto_title_from(body), now, thread_id))\n            else:\n                self._conn.execute(\"UPDATE threads SET updated_ts=? WHERE id=?\", (now, thread_id))\n            self._conn.commit()\n            return int(cur.lastrowid)"
+  ],
+  "archive-context": [
+    "core/memory.py",
+    146,
+    "    def append_turn(self, session_id: str, role: str, text: str, max_turns: int = 20):\n        bucket = self._resolve_bucket(session_id)\n        if bucket.startswith(\"thread:\"):\n            tid = bucket[7:]\n            try:\n                self.archive.add_message(tid, role, text, session_id)\n                window = self.archive.recent_context(tid, limit=max_turns + 1)\n                if len(window) > max_turns:  # 맥락 창에서 밀려난 턴은 장기 일화 기억으로 요약 대기\n                    from core.episodic_memory import episodic_memory\n                    episodic_memory.enqueue_turns(window[:1])\n            except Exception as e:\n                print(f\"[MemoryManager Warning] 스레드 대화 저장 실패: {e}\")\n            if role == \"user\":\n                self.last_activity_ts = time.time()\n            return"
+  ],
+  "archive-browser": [
+    "server.py",
+    1173,
+    "            async function loadThreadMessages(threadId, focusMid) {\n                try {\n                    let data = await api(\"/threads/\" + threadId + \"/messages?limit=300\");\n                    if (focusMid && !data.messages.some((m) => m.id === focusMid)) data = await api(\"/threads/\" + threadId + \"/messages?limit=2000\");\n                    if (threadId !== activeThreadId) return;\n                    chatBox.innerHTML = \"\";\n                    const ctxFrom = (data.thread && data.thread.context_from) || 0;\n                    let dividerShown = false;\n                    for (const m of data.messages) {"
+  ],
+  "archive-route": [
+    "server.py",
+    1968,
+    "@app.get(\"/threads/{thread_id}/messages\", dependencies=[Depends(verify_access_token)])\ndef thread_messages(thread_id: str, limit: int = 300, before_id: int = 0):\n    th = _thread_or_404(thread_id)\n    return {\"thread\": th, \"messages\": memory.archive.get_messages(thread_id, limit=limit, before_id=before_id or None)}"
+  ],
+  "archive-read": [
+    "core/conversation_archive.py",
+    241,
+    "    def get_messages(self, thread_id: str, limit: int = 300, before_id: Optional[int] = None) -> List[Dict[str, Any]]:\n        sql = \"SELECT id, role, text, device, ts FROM messages WHERE thread_id=?\"\n        args: List[Any] = [thread_id]\n        if before_id:\n            sql += \" AND id<?\"\n            args.append(int(before_id))\n        sql += \" ORDER BY id DESC LIMIT ?\"\n        args.append(max(1, min(int(limit), 2000)))\n        with self._lock:\n            rows = self._conn.execute(sql, args).fetchall()\n        return [dict(r) for r in reversed(rows)]"
+  ],
+  "config": [
+    "core/config.py",
+    10,
+    "# 프로젝트 루트 디렉터리 경로 (.env 파일 위치)\nBASE_DIR = Path(__file__).resolve().parent.parent\n\n# .env 파일 로드\nload_dotenv(BASE_DIR / \".env\")\n\nclass Settings:\n    # 비서 및 사용자 기본 정보 (개인정보 보호를 위해 실제 이름/호칭은 .env에서만 설정)\n    BOT_NAME: str = os.getenv(\"BOT_NAME\", \"피루 (Piru)\")\n    USER_NAME: str = os.getenv(\"USER_NAME\", \"사용자\").strip() or \"사용자\"\n    USER_CALL_NAME: str = os.getenv(\"USER_CALL_NAME\", \"사용자님\").strip() or \"사용자님\"\n    USER_GOAL: str = os.getenv(\"USER_GOAL\", \"\").strip()"
+  ],
+  "token": [
+    "server.py",
+    45,
+    "def verify_access_token(request: Request) -> None:\n    \"\"\"PIRU_ACCESS_TOKEN이 설정된 경우 Bearer 헤더 또는 ?token= 쿼리를 검증합니다.\"\"\"\n    expected = settings.PIRU_ACCESS_TOKEN\n    if not expected:\n        return\n    auth_header = request.headers.get(\"Authorization\", \"\")\n    bearer = auth_header[7:].strip() if auth_header.startswith(\"Bearer \") else \"\"\n    query_token = request.query_params.get(\"token\", \"\").strip()\n    if bearer != expected and query_token != expected:\n        raise HTTPException(status_code=401, detail=\"유효한 PIRU_ACCESS_TOKEN이 필요합니다.\")\n"
+  ],
+  "test": [
+    "tests/test_boot_shell.py",
+    27,
+    "def load_tests(loader, suite, pattern):\n    # 일반 unittest 실행도 프로젝트의 data/ 대신 복제한 임시 루트를 사용합니다.\n    if os.environ.get(\"PIRU_BOOT_TEST_ROOT\") == str(PROJECT) and not (PROJECT / \".env\").exists():\n        return suite\n\n    def isolated():\n        with tempfile.TemporaryDirectory(prefix=\"piru-boot-tests-\") as directory:\n            root = Path(directory)\n            for name in (\"core\", \"tools\", \"voice\", \"tests\"):\n                shutil.copytree(PROJECT / name, root / name, ignore=shutil.ignore_patterns(\"__pycache__\"))\n            for name in (\"server.py\", \"setup_boot_shell.py\"):\n                shutil.copy2(PROJECT / name, root / name)\n            env = {**os.environ, \"PIRU_BOOT_TEST_ROOT\": str(root), \"PYTHONUTF8\": \"1\", \"GEMINI_API_KEY\": \"\"}\n            env.pop(\"PYTHONPATH\", None)\n            result = subprocess.run(\n                [sys.executable, \"-m\", \"unittest\", \"discover\", \"-s\", \"tests\", \"-p\", \"test_boot_shell.py\", \"-v\"],\n                cwd=root, env=env, capture_output=True, encoding=\"utf-8\", timeout=90,\n            )\n            if result.returncode:\n                raise AssertionError(result.stdout + result.stderr)"
   ]
 };

@@ -17,6 +17,7 @@
     <button id="menu" class="menu-button" type="button" aria-controls="sidebar" aria-expanded="false">목차</button>
     <div class="top-actions">
       <a class="map-link" href="../piru-mindmap.html">프로젝트 마인드맵</a>
+      <button id="theme-toggle" class="search-trigger theme-toggle" type="button" aria-label="다크 모드 전환" aria-pressed="false">🌙 다크</button>
       <button id="open-search" class="search-trigger" type="button"><span aria-hidden="true">⌕</span> 강의 검색 <kbd>/</kbd></button>
     </div>
   </header>
@@ -55,7 +56,7 @@
         <p class="hero-kicker">PROJECT PIRU</p>
         <h1 tabindex="-1">내가 만든 피루,<br>코드로 이해하기</h1>
         <p>채팅 한 줄이 답변이 되기까지.<br>피루가 실행되는 순서대로 소스코드를 읽어 봅니다.</p>
-        <a class="primary hero-action" href="#layout">첫 수업 시작하기</a>
+        <a class="primary hero-action" href="#terminal">첫 수업 시작하기</a>
       </div>
       <img src="../core/boot_shell_assets/avatar-portrait.png" alt="피루의 버추얼 아바타" width="1088" height="1445">
     </div>
@@ -72,8 +73,23 @@
     </section>
     <section id="course">
       <h2>배울 내용</h2>
-      <p>파이썬의 함수와 조건문을 조금 아는 상태에서 시작합니다. 파일 이름을 외우기보다, 입력이 무엇인지 찾고 다음 함수로 값이 어떻게 넘어가는지 따라가 보세요.</p>
+      <p>프로그래밍이 처음이라면 <strong>0부 · 기초 체력</strong>부터 시작하세요. 터미널, 파이썬 클래스, 비동기, HTTP, git을 피루의 실제 코드로 먼저 익힙니다. 파일 이름을 외우기보다, 입력이 무엇인지 찾고 다음 함수로 값이 어떻게 넘어가는지 따라가 보세요.</p>
       <div id="course-cards" class="course-cards"></div>
+    </section>
+    <section id="roadmap">
+      <h2>학습 로드맵</h2>
+      <p>한 강의는 30분~1시간이 적당합니다. 모르는 단어는 <a class="text-link" href="#glossary">용어 사전</a>에서 바로 찾아보세요.</p>
+      <ol class="roadmap">
+        <li><strong>기초 체력 (7강)</strong> <a href="#terminal">터미널</a>부터 <a href="#run">피루 직접 켜 보기</a>까지 읽습니다. 파이썬 문법이 익숙하면 <a href="#network">브라우저와 서버의 연결</a>부터 시작해도 좋습니다.</li>
+        <li><strong>메시지 한 줄 따라가기</strong> <a href="#web">HTTP 요청의 구성</a>, <a href="#request">채팅 진입점</a>, <a href="#websocket">WebSocket 답변</a>, <a href="#brain">피루의 판단 순서</a>를 읽습니다.</li>
+        <li><strong>대화가 저장되는 과정</strong> <a href="#database">SQLite와 SQL 첫걸음</a>에서 가상 대화를 저장하고 조회해 본 뒤 <a href="#archive">실제 대화의 저장·조회 경로</a>를 따라갑니다.</li>
+        <li><strong>설정과 디버깅을 먼저</strong> <a href="#config">설정과 토큰</a>, <a href="#debug">장애 추적 실습</a>은 목차상 뒤에 있지만, 문제가 생겼을 때 스스로 확인하는 힘을 길러 주므로 이 시점에 보는 것을 권합니다.</li>
+        <li><strong>도구와 안전</strong> <a href="#skills">스킬</a> → <a href="#tools">도구 플러그인</a> → <a href="#workflows">브리핑</a> → <a href="#safety">확인 게이트</a>.</li>
+        <li><strong>화면과 음성</strong> <a href="#boot">부팅 셸</a> → <a href="#avatar">아바타</a> → <a href="#speech">음성 인식</a> → <a href="#greeting">인사 음성</a>.</li>
+        <li><strong>메모리와 테스트</strong> <a href="#memory">대화 문맥과 JSON 저장</a>을 읽고 <a href="#tests">격리 테스트</a>가 보호하는 범위를 살펴봅니다.</li>
+        <li><strong>심화 (선택)</strong> <a href="#model">모델 오류 대응</a>, <a href="#failover">3중 비상 두뇌</a>, <a href="#node">다른 기기 명령</a>, <a href="#ext">권한과 MCP</a>, <a href="#workers">워커</a>, <a href="#localtts">로컬 TTS</a>. 앞 과정을 마친 뒤 관심 있는 것부터 봅니다.</li>
+      </ol>
+      <p class="muted">다음 강의로 넘어가는 기준: 각 강의의 ‘이해 확인’ 질문에 답을 펼치지 않고 말로 설명할 수 있으면 충분합니다.</p>
     </section>
     <section id="practice">
       <h2>코드를 읽는 순서</h2>
