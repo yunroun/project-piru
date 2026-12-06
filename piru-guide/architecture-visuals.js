@@ -1,9 +1,11 @@
 const architectureVisuals = {
   terminal: ["그림으로 보는 현재 폴더와 실행기", showTerminalArchitecture],
+  run: ["로그 해독 지도", showRunArchitecture],
   pyclass: ["그림으로 보는 설계도와 도구 객체", showClassArchitecture],
   secrets: ["그림으로 보는 .env와 Git의 경계", showSecretsArchitecture],
   skills: ["그림으로 보는 도구 선택과 실행", showSkillArchitecture],
   failover: ["그림으로 보는 비상 두뇌와 호출 이력", showFailoverArchitecture],
+  node: ["그림으로 보는 요청 번호표와 Future", showNodeArchitecture],
   ext: ["그림으로 보는 접속 권한과 MCP의 경계", showExternalArchitecture],
   boot: ["시간표로 보는 부팅 셸과 허브의 병렬 시작", showBootArchitecture],
   localtts: ["막대로 보는 GPU 메모리 양보와 복구", showGpuArchitecture],
@@ -109,6 +111,28 @@ function showTerminalArchitecture(figure) {
   archCaption(figure, "cwd는 명령을 실행하는 현재 폴더입니다. 실행기를 고르는 일과 파일 경로를 고르는 일은 별개입니다.");
 }
 
+function showRunArchitecture(figure) {
+  const lines = [
+    ["[피루 (Piru)] 중앙 허브 서버를 시작합니다. (http://0.0.0.0:8088)", "서버가 어떤 주소와 포트에서 연결을 받으려는지 알려 줍니다. 같은 PC의 브라우저에서는 http://127.0.0.1:8088을 엽니다."],
+    ["[Hub Message from 'web_browser'] > 지금 몇 시야?", "브라우저에서 보낸 질문이 피루 서버에 도착했습니다."],
+    ["[Track 1 SkillRouter] 장착 스킬: ['core_only'] | 활성 도구(5): ['google_calendar', 'todo_manager', 'timer_alarm', 'life_codex', 'get_current_datetime']", "질문에 맞는 추가 스킬이 없어 기본 도구 5개를 모델에 보여 줍니다. 이 목록은 모델이 고를 수 있는 후보입니다."],
+    ["[Tool Execution] 피루가 도구를 실행합니다: 'get_current_datetime' (인자: {})", "모델이 현재 시각 도구를 요청해 피루가 실제로 실행하는 순간입니다. 인자 {}는 전달한 추가 값이 없다는 뜻입니다."],
+    ["[Hub Message to 'web_browser'] 답변 전송 완료", "서버가 답변 조각과 종료 신호를 브라우저로 보냈습니다. 이 질문에 대한 답변 전송이 끝났습니다."],
+  ];
+  const terminal = element("div", "", { class: "arch-log-map" });
+  terminal.append(element("div", "PowerShell · 피루 서버 로그", { class: "arch-log-heading" }));
+  const entries = element("ol", "", { class: "arch-log-entries", "aria-label": "서버 로그와 줄별 말풍선 해설" });
+  for (const [line, explanation] of lines) {
+    const entry = element("li", "", { class: "arch-log-row" });
+    const log = element("code", line, { class: "arch-log-line" });
+    entry.append(log, element("p", explanation, { class: "arch-log-note" }));
+    entries.append(entry);
+  }
+  terminal.append(entries);
+  figure.append(terminal);
+  archCaption(figure, "실제 코드의 로그 형식으로 구성한 예시입니다. 현재 시각 도구가 호출된 한 번의 대화에서 다섯 줄을 골랐습니다.");
+}
+
 function showClassArchitecture(figure) {
   const blueprint = archCard("설계도 · BaseTool", archCodeList(["name", "description", "parameters_schema", "execute()"]));
   blueprint.append(element("p", "추상 클래스에 적힌 네 가지 약속을 구체적인 도구가 구현합니다."));
@@ -179,6 +203,40 @@ function showFailoverArchitecture(figure) {
   board.append(chain, monitor);
   figure.append(board);
   archCaption(figure, "성공한 단계에서 답을 돌려줍니다. 예비 클라우드는 키가 설정돼 있어야 하고, Ollama는 활성화되어 있고 로컬 모델을 사용할 수 있어야 합니다.");
+}
+
+function showNodeArchitecture(figure) {
+  const waiting = element("div", "", { class: "arch-rpc-future" });
+  waiting.append(element("span", "번호표 #rpc-a1", { class: "arch-origin" }), element("strong", "Future · 빈 상자"), element("p", "결과가 올 때까지 허브에 보관"));
+  const phone = archCard("스마트폰", "연결 확인 요청을 받습니다.");
+  const request = archCard("PC 허브", waiting);
+
+  const response = archCard("스마트폰");
+  response.append(archCode("type: rpc_response"), archCode("request_id: rpc-a1"), archCode("result: {alive: true, …}"));
+  const returnArrow = archArrow("결과 회신");
+  returnArrow.classList.add("arch-link-back");
+
+  const lookup = archCard("PC 허브 · 번호표로 찾기");
+  lookup.append(archCode("_pending_calls.pop('rpc-a1')"), element("p", "번호표가 붙은 상자를 대기 목록에서 꺼냅니다."));
+  const filled = element("div", "", { class: "arch-rpc-future", "data-filled": "true" });
+  filled.append(element("span", "번호표 #rpc-a1", { class: "arch-origin" }), element("strong", "Future · 결과가 든 상자"), archCode("{alive: true, …}"));
+
+  const steps = [
+    ["번호표와 빈 상자를 만들고 요청", archChain([request, archArrow("요청 전송"), phone], "PC 허브에서 스마트폰으로 요청"),
+      '허브는 번호표를 대기 목록의 Future와 짝지은 뒤 request_id: "rpc-a1"이 들어 있는 rpc_request를 보냅니다.'],
+    ["같은 번호표로 결과 회신", archChain([archCard("PC 허브", "응답을 받습니다."), returnArrow, response], "스마트폰에서 PC 허브로 회신"),
+      "스마트폰은 연결을 확인한 뒤 요청에서 받은 request_id를 응답에 그대로 넣습니다."],
+    ["번호표와 맞는 상자에 결과 채우기", archChain([lookup, archArrow("결과 저장"), archCard("대기 중이던 요청", filled)], "번호표가 일치하는 Future를 찾아 결과 기록"),
+      "허브가 set_result()로 빈 상자에 응답을 채우면, 그 Future를 기다리던 코드가 결과를 받고 이어서 실행됩니다."],
+  ];
+  const flow = element("ol", "", { class: "arch-rpc-steps" });
+  for (const [title, drawing, explanation] of steps) {
+    const step = element("li");
+    step.append(element("h3", title), drawing, element("p", explanation));
+    flow.append(step);
+  }
+  figure.append(flow);
+  archCaption(figure, "그림에서는 번호표를 #rpc-a1로 표시했습니다. 실제 메시지에서는 # 없이 request_id 값으로 보내며, 실제 요청마다 새 ID를 만듭니다.");
 }
 
 function showExternalArchitecture(figure) {
