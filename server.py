@@ -5,6 +5,7 @@ FastAPI 기반으로 동작하며, PC / 스마트폰 / 갤럭시 워치 등 여�
 실시간으로 피루와 연결될 수 있는 WebSocket 및 REST API를 제공합니다.
 """
 
+import asyncio
 from typing import Dict, Optional
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Response, Request, HTTPException, Depends
 from fastapi.responses import HTMLResponse
@@ -22,7 +23,9 @@ from core.mobile_pwa import MOBILE_HTML, MANIFEST_JSON, SERVICE_WORKER_JS, ICON_
 from core.web_push import web_push, PUSH_TOPICS, WEB_PUSH_ENABLED
 from core.knowledge_graph_ui import KNOWLEDGE_GRAPH_HTML
 from core.telemetry_ui import TELEMETRY_DASHBOARD_HTML
-from core.boot_shell_ui import create_boot_shell_router
+from core.boot_shell_ui import _require_local, create_boot_shell_router
+from core.sleep_overlay_ui import create_sleep_overlay_router
+from core.sleep_watcher import is_sleep_voice_command, sleep_watcher
 from core.workflows.safe_action_guard import SafeActionGuard
 
 app = FastAPI(
@@ -39,6 +42,7 @@ app.add_middleware(
     allow_headers=["Authorization", "Content-Type"],
 )
 app.include_router(create_boot_shell_router(guard=SafeActionGuard()))
+app.include_router(create_sleep_overlay_router(sleep_watcher.handle_overlay_event, sleep_watcher.get_status, sleep_watcher.can_open_workspace))
 
 brain = PiruBrain()
 
@@ -57,6 +61,7 @@ def verify_access_token(request: Request) -> None:
 @app.on_event("startup")
 async def on_startup():
     """서버 기동 시 스팟라이트, 영구 타이머 복원, 능동형 데몬 및 이벤트 버스 브리지 초기화"""
+    sleep_watcher.start()
     try:
         from tools.spotlight import start_spotlight_service
         start_spotlight_service()
@@ -166,9 +171,17 @@ async def on_startup():
     except Exception as e:
         print(f"[ToolRegistry Watcher Warning] 초기화 실패: {e}")
 
+    # Qwen3-TTS GPU 자동 양보 · 자동 복구 감시자 기동 (게임/무거운 작업 시 VRAM 자동 반환)
+    try:
+        from core.tts_gpu_guard import tts_gpu_guard
+        tts_gpu_guard.start()
+    except Exception as e:
+        print(f"[TTSGPUGuard Warning] 초기화 실패: {e}")
+
 
 @app.on_event("shutdown")
 async def shutdown_event():
+    await asyncio.to_thread(sleep_watcher.stop)
     # 허브 종료 시 stdio MCP 서버 자식 프로세스를 정리 (안 하면 백그라운드에 고아 프로세스로 남음)
     try:
         from core.mcp_client import mcp_manager
@@ -237,10 +250,14 @@ def llm_monitor_data(days: int = 14):
     from core.brain import model_health_manager
 
     summary = llm_telemetry.get_dashboard_summary(days=days)
+    import os as _os
+    summary["billing_tier"] = _os.getenv("GEMINI_BILLING_TIER", "free").strip().lower()
+    t2_providers = settings.get_tier2_providers()
     summary["live_health"] = {
         "tier1_models": model_health_manager.get_health_snapshot(),
-        "tier2_configured": bool(settings.SECONDARY_LLM_API_KEY),
-        "tier2_model": settings.SECONDARY_LLM_MODEL if settings.SECONDARY_LLM_API_KEY else "",
+        "tier2_configured": bool(t2_providers),
+        "tier2_model": " → ".join(f"{p['name'].split()[-1]}:{p['model']}" for p in t2_providers) if t2_providers else "",
+        "tier2_providers": [f"{p['name']}: {p['model']}" for p in t2_providers],
         "tier3_ollama_enabled": bool(settings.OLLAMA_ENABLED),
         "tier3_model": settings.OLLAMA_MODEL if settings.OLLAMA_ENABLED else "",
     }
@@ -814,24 +831,32 @@ _INDEX_HTML = """
                 padding: 16px 20px;
                 background-color: var(--bg);
                 display: flex;
+                align-items: flex-end;
                 gap: 10px;
                 max-width: 900px;
                 width: 100%;
                 margin: 0 auto;
                 box-sizing: border-box;
             }
-            input[type="text"] {
+            input[type="text"], textarea#user-input {
                 flex: 1;
                 background-color: var(--card-bg);
                 border: 1px solid var(--border);
                 border-radius: 8px;
-                padding: 12px 16px;
+                padding: 11px 16px;
                 color: #fff;
                 font-size: 0.95rem;
+                font-family: inherit;
+                line-height: 1.5;
+                min-height: 46px;
+                max-height: 112px;
+                resize: none;
+                overflow-y: auto;
+                box-sizing: border-box;
                 outline: none;
                 transition: border-color 0.2s;
             }
-            input[type="text"]:focus {
+            input[type="text"]:focus, textarea#user-input:focus {
                 border-color: var(--accent);
             }
             button {
@@ -840,6 +865,7 @@ _INDEX_HTML = """
                 border: none;
                 border-radius: 8px;
                 padding: 0 20px;
+                min-height: 46px;
                 font-weight: 600;
                 cursor: pointer;
                 transition: background-color 0.2s;
@@ -914,10 +940,13 @@ _INDEX_HTML = """
             .lc-row.ongoing .s, .lc-row.next .s { color: #fff; font-weight: 600; }
             .lc-tag { font-size: 0.7rem; padding: 1px 6px; border-radius: 6px; background: rgba(88,166,255,0.15); color: var(--accent); white-space: nowrap; }
             .lc-add { display: flex; gap: 6px; margin-bottom: 6px; }
-            .lc-add .tp-input { padding: 6px 8px; font-size: 0.82rem; }
+            .lc-add .tp-input { min-width: 0; padding: 6px 8px; font-size: 0.82rem; }
             .todo-row input[type=checkbox] { width: 15px; height: 15px; accent-color: #3fb950; cursor: pointer; flex: 0 0 auto; }
             .todo-row .s { white-space: normal; word-break: break-word; }
             .todo-row.done .s { text-decoration: line-through; color: #8b949e; }
+            .todo-grip { cursor: grab; flex: 0 0 auto; padding: 2px 5px; color: #8b949e; border: 0; background: transparent; }
+            .todo-row.drop-before { box-shadow: inset 0 2px #58a6ff; }
+            .todo-row.drop-after { box-shadow: inset 0 -2px #58a6ff; }
             .todo-del { background: none; border: none; color: #8b949e; cursor: pointer; padding: 0 4px; font-size: 0.85rem; visibility: hidden; }
             .todo-row:hover .todo-del { visibility: visible; }
             .lc-bar { height: 6px; background: #21262d; border-radius: 999px; overflow: hidden; margin-top: 6px; }
@@ -993,7 +1022,7 @@ _INDEX_HTML = """
             <input type="file" id="file-input" style="display:none;" accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.md,.py,.json,.csv,.js,.ts,.html,.css,.sql,.yaml,.yml,.mp3,.wav,.m4a,.ogg,.webm,.flac,.aac">
             <button id="attach-btn" title="PDF · 이미지 · 코드 · 녹음(오디오) 파일 첨부" style="padding:10px 12px;background:#21262d;color:#c9d1d9;border:1px solid #30363d;">📎</button>
             <span id="file-badge" style="display:none;font-size:0.78rem;background:#1f6feb;color:#fff;padding:4px 8px;border-radius:6px;white-space:nowrap;"></span>
-            <input type="text" id="user-input" placeholder="피루에게 명령하거나 질문을 입력하세요... (📎로 PDF/이미지/코드 첨부 가능)" autofocus>
+            <textarea id="user-input" rows="1" placeholder="피루에게 명령하거나 질문을 입력하세요... (Enter 전송 · Shift+Enter 줄바꿈 · 📎 첨부)" autofocus></textarea>
             <button id="stop-btn" style="display:none;background-color:#da3633;color:#fff;">중단</button>
             <button id="send-btn">전송</button>
         </footer>
@@ -1012,6 +1041,7 @@ _INDEX_HTML = """
                     <div class="lc-add">
                         <input class="tp-input" id="todo-input" placeholder="할 일 입력 후 Enter" maxlength="200">
                         <button class="tp-btn" id="todo-add">추가</button>
+                        <button class="tp-btn" id="todo-time-order" type="button">시간순</button>
                     </div>
                     <div class="lc-body"></div>
                 </section>
@@ -1375,7 +1405,14 @@ _INDEX_HTML = """
                 for (const [fn, key, id] of [[renderWeather, "weather", "lc-weather"], [renderCalendar, "calendar", "lc-calendar"], [renderTodos, "todos", "lc-todos"],
                                             [renderFocus, "timers", "lc-focus"], [renderHealth, "health", "lc-health"], [renderDailyClose, "daily_close", "lc-close"]]) {
                     const part = lifeData[key] || {};
-                    if (part.error) { cardBody(id).innerHTML = '<span class="lc-muted">⚠️ ' + escapeHtml(part.error) + "</span>"; continue; }
+                    if (part.error) {
+                        if (key === "todos") {
+                            if (todoDrag !== null) continue;
+                            todoRendered = null;
+                        }
+                        cardBody(id).innerHTML = '<span class="lc-muted">⚠️ ' + escapeHtml(part.error) + "</span>";
+                        continue;
+                    }
                     try { fn(part); } catch (e) { cardBody(id).innerHTML = '<span class="lc-muted">표시 오류</span>'; console.warn(e); }
                 }
                 tickLife();
@@ -1413,29 +1450,83 @@ _INDEX_HTML = """
                 body.innerHTML = html;
             }
 
+            let todoDrag = null;
+            let todoSaving = false;
+            let todoRendered = null;
+            const todoBody = cardBody("lc-todos");
+
             function renderTodos(t) {
+                if (todoDrag !== null) return;
                 const body = cardBody("lc-todos");
                 const pending = t.pending || [], done = t.done_today || [];
                 cardBadge("lc-todos", pending.length + "개 남음" + (done.length ? " · 오늘 " + done.length + "개 완료" : ""));
                 let html = "";
                 for (const it of pending) {
-                    html += '<div class="lc-row todo-row"><input type="checkbox" data-todo="toggle" data-id="' + it.id + '" title="완료"><span class="s">' + escapeHtml(it.task) +
+                    html += '<div class="lc-row todo-row" data-pending-id="' + it.id + '"><button type="button" draggable="true" class="todo-grip" title="끌어서 이동하거나 위·아래 방향키 사용" aria-label="할 일 순서 이동">☰</button><input type="checkbox" data-todo="toggle" data-id="' + it.id + '" title="완료"><span class="s">' + escapeHtml(it.task) +
                         '</span><button class="todo-del" data-todo="delete" data-id="' + it.id + '" title="삭제">✕</button></div>';
                 }
                 for (const it of done.slice(-5)) {
                     html += '<div class="lc-row todo-row done"><input type="checkbox" checked data-todo="toggle" data-id="' + it.id + '" title="완료 취소"><span class="s">' + escapeHtml(it.task) +
                         '</span><button class="todo-del" data-todo="delete" data-id="' + it.id + '" title="삭제">✕</button></div>';
                 }
+                if (html === todoRendered && body.childElementCount) return;
+                todoRendered = html;
                 body.innerHTML = html || '<span class="lc-muted">할 일이 없습니다. 위 칸에 적거나 채팅으로 "할 일에 ~ 추가해줘"라고 말씀하세요.</span>';
             }
 
-            async function todoAction(action, id, task) {
+            async function todoAction(action, id, task, target_id = null, after = false, restoreFocus = false) {
+                if (todoSaving) return;
+                todoSaving = true;
                 try {
-                    const res = await api("/command-center/todo", { method: "POST", body: JSON.stringify({ action, id, task: task || "" }) });
+                    const res = await api("/command-center/todo", { method: "POST", body: JSON.stringify({ action, id, task: task || "", target_id, after }) });
                     lifeData.todos = res;
                     renderTodos(res);
+                    if (restoreFocus) todoBody.querySelector('[data-pending-id="' + id + '"] .todo-grip')?.focus();
                 } catch (e) { alert("할 일 처리 실패: " + e.message); loadLife(false); }
+                finally { todoSaving = false; }
             }
+            function clearTodoDrop() {
+                todoBody.querySelector(".drop-before, .drop-after")?.classList.remove("drop-before", "drop-after");
+            }
+            todoBody.addEventListener("dragstart", (ev) => {
+                const grip = ev.target.closest(".todo-grip");
+                if (!grip || todoSaving) { ev.preventDefault(); return; }
+                todoDrag = Number(grip.closest("[data-pending-id]").dataset.pendingId);
+                ev.dataTransfer.setData("text/plain", String(todoDrag));
+                ev.dataTransfer.effectAllowed = "move";
+            });
+            todoBody.addEventListener("dragover", (ev) => {
+                if (todoDrag === null) return;
+                ev.preventDefault();
+                ev.dataTransfer.dropEffect = "move";
+                clearTodoDrop();
+                const target = ev.target.closest("[data-pending-id]");
+                if (!target || Number(target.dataset.pendingId) === todoDrag) return;
+                const bounds = target.getBoundingClientRect();
+                target.classList.add(ev.clientY >= bounds.top + bounds.height / 2 ? "drop-after" : "drop-before");
+            });
+            todoBody.addEventListener("drop", (ev) => {
+                if (todoDrag === null) return;
+                ev.preventDefault();
+                const source = todoDrag;
+                const target = todoBody.querySelector(".drop-before, .drop-after");
+                todoDrag = null;
+                if (!target) return;
+                const after = target.classList.contains("drop-after");
+                clearTodoDrop();
+                todoAction("move", source, "", Number(target.dataset.pendingId), after);
+            });
+            todoBody.addEventListener("dragend", () => { todoDrag = null; clearTodoDrop(); });
+            todoBody.addEventListener("keydown", (ev) => {
+                if (!ev.target.matches(".todo-grip") || !["ArrowUp", "ArrowDown"].includes(ev.key)) return;
+                ev.preventDefault();
+                const row = ev.target.closest("[data-pending-id]");
+                const after = ev.key === "ArrowDown";
+                const target = after ? row.nextElementSibling : row.previousElementSibling;
+                if (target?.dataset.pendingId) todoAction("move", Number(row.dataset.pendingId), "",
+                    Number(target.dataset.pendingId), after, true);
+            });
+            document.getElementById("todo-time-order").onclick = () => todoAction("time_order");
             cardBody("lc-todos").addEventListener("click", (ev) => {
                 const el = ev.target.closest("[data-todo]");
                 if (!el) return;
@@ -1450,6 +1541,7 @@ _INDEX_HTML = """
                 }
             });
             async function addTodoFromInput() {
+                if (todoSaving) return;
                 const v = todoInput.value.trim();
                 if (!v) return;
                 todoInput.value = "";
@@ -1740,6 +1832,7 @@ _INDEX_HTML = """
                     sendBtn.disabled = true;
                     userInput.disabled = true;
                     userInput.value = "";
+                    resizeInput();
 
                     try {
                         const b64 = await new Promise((resolve, reject) => {
@@ -1808,6 +1901,7 @@ _INDEX_HTML = """
                 // 웹소켓 메시지 전송
                 ws.send(JSON.stringify({ message: text, thread_id: activeThreadId }));
                 userInput.value = "";
+                resizeInput();
                 currentPiruMsgElement = null;
             }
 
@@ -1824,9 +1918,17 @@ _INDEX_HTML = """
                 userInput.focus();
             };
 
+            function resizeInput() {
+                userInput.style.height = "auto";
+                userInput.style.height = Math.min(userInput.scrollHeight, 112) + "px";
+            }
+            userInput.oninput = resizeInput;
             sendBtn.onclick = sendMessage;
             userInput.onkeydown = (e) => {
-                if (e.key === "Enter") sendMessage();
+                if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+                    e.preventDefault();
+                    sendMessage();
+                }
             };
         </script>
     </body>
@@ -1986,6 +2088,8 @@ class CommandTodoRequest(BaseModel):
     action: str
     id: Optional[int] = None
     task: str = ""
+    target_id: Optional[int] = None
+    after: bool = False
 
 class CommandTimerRequest(BaseModel):
     action: str
@@ -2003,11 +2107,13 @@ async def command_center_snapshot(refresh_weather: bool = False):
 def command_center_todo(req: CommandTodoRequest):
     from core.command_center import todo_action
     try:
-        return todo_action(req.action, req.id, req.task)
+        return todo_action(req.action, req.id, req.task, req.target_id, req.after)
     except KeyError as e:
         raise HTTPException(status_code=404, detail=str(e).strip("'\""))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    except TimeoutError as e:
+        raise HTTPException(status_code=409, detail=str(e))
 
 @app.post("/command-center/timer", dependencies=[Depends(verify_access_token)])
 async def command_center_timer(req: CommandTimerRequest):
@@ -2098,6 +2204,13 @@ async def speak_tts_endpoint(req: TTSSpeakRequest):
     asyncio.create_task(tts_engine.speak(req.text))
     return {"status": "queued"}
 
+
+@app.get("/tts/gpu-guard", dependencies=[Depends(verify_access_token)])
+def get_tts_gpu_guard_status():
+    """Qwen3-TTS GPU 자동 양보·자동 복구 감시자 상태를 조회합니다."""
+    from core.tts_gpu_guard import tts_gpu_guard
+    return tts_gpu_guard.get_status()
+
 @app.post("/chat/attachment", dependencies=[Depends(verify_access_token)])
 async def chat_attachment_endpoint(req: AttachmentChatRequest):
     """PDF · 이미지 · 코드/텍스트 첨부 파일을 분석하여 답변합니다."""
@@ -2178,10 +2291,21 @@ async def call_device_rpc(device_id: str, req: DeviceRPCRequest):
 
 @app.post("/chat", dependencies=[Depends(verify_access_token)])
 async def chat_endpoint(req: ChatRequest, request: Request):
+    from core.workflows.repair_feedback import is_repair_command
+
+    repair_command = is_repair_command(req.message)
+    if repair_command:
+        _require_local(request)
+    if req.session_id == "voice_pc" and is_sleep_voice_command(req.message):
+        _require_local(request)
+        started = await asyncio.to_thread(sleep_watcher.trigger_sleep_sequence, reason="voice_command")
+        reply = "잠시 쉬고 있겠습니다." if started else "절전 오버레이를 시작하지 못했습니다."
+        return {"reply": reply, "target_device": req.session_id}
+
     from core.permissions import permission_manager, resolve_client_host
     client_host = resolve_client_host(request.client.host if request.client else "", request.headers)
     permission_manager.register_session(req.session_id, client_host=client_host)
-    if req.target_device and req.target_device in manager.active_connections and req.target_device != req.session_id:
+    if not repair_command and req.target_device and req.target_device in manager.active_connections and req.target_device != req.session_id:
         await manager.send_to_device(req.target_device, {
             "type": "device_command",
             "from_device": req.session_id,
@@ -2212,7 +2336,8 @@ async def websocket_endpoint(websocket: WebSocket, device_id: str):
             await websocket.close(code=1008, reason="Unauthorized")
             return
     await manager.connect(device_id, websocket)
-    from core.permissions import permission_manager, resolve_client_host
+    from core.permissions import is_loopback_host, permission_manager, resolve_client_host
+    from core.workflows.repair_feedback import is_repair_command
     ws_host = resolve_client_host(websocket.client.host if websocket.client else "", websocket.headers)
 
     def _register_ws_surface() -> None:
@@ -2262,11 +2387,20 @@ async def websocket_endpoint(websocket: WebSocket, device_id: str):
 
             user_msg = data.get("message", "").strip()
             target_device = data.get("target_device")
+            repair_command = is_repair_command(user_msg)
+            if repair_command:
+                origin = websocket.headers.get("origin")
+                scheme = "https" if websocket.url.scheme == "wss" else "http"
+                if (not is_loopback_host(ws_host) or not is_loopback_host(websocket.url.hostname)
+                        or (origin and origin != f"{scheme}://{websocket.url.netloc}")):
+                    await websocket.send_json({"type": "stream_chunk", "chunk": "교정 기록과 수정안은 이 PC의 로컬 피루에서 열어 주세요."})
+                    await websocket.send_json({"type": "stream_end"})
+                    continue
             # [5-7] 클라이언트가 보고 있는 스레드로 맥락을 맞춤 (탭 여러 개·재접속 시에도 일관성 유지)
             if user_msg and data.get("thread_id"):
                 memory.set_active_thread(device_id, str(data.get("thread_id")))
 
-            if target_device and target_device != device_id and target_device in manager.active_connections:
+            if not repair_command and target_device and target_device != device_id and target_device in manager.active_connections:
                 await manager.send_to_device(target_device, {
                     "type": "device_command",
                     "from_device": device_id,
@@ -2274,7 +2408,8 @@ async def websocket_endpoint(websocket: WebSocket, device_id: str):
                 })
 
             if user_msg:
-                print(f"\n[Hub Message from '{device_id}'] > {user_msg}")
+                if not repair_command:
+                    print(f"\n[Hub Message from '{device_id}'] > {user_msg}")
                 _register_ws_surface()
                 # 피루 실시간 스트리밍 답변 생성
                 async for chunk in brain.think_and_reply_stream(user_msg, session_id=device_id):
@@ -2312,7 +2447,23 @@ def disable_powershell_quick_edit():
 
 if __name__ == "__main__":
     import os
+    import socket
+    import sys
+
     disable_powershell_quick_edit()
+
+    # 이미 커스텀 셸이나 다른 터미널에서 8088 포트로 허브 서버가 실행 중이면 WinError 10013 대신 친절하게 안내
+    try:
+        with socket.create_connection(("127.0.0.1", settings.SERVER_PORT), timeout=0.35):
+            print(
+                f"[{settings.BOT_NAME}] 중앙 허브 서버가 이미 실행 중입니다! "
+                f"(http://127.0.0.1:{settings.SERVER_PORT})"
+            )
+            print("브라우저에서 위 주소로 바로 접속하시면 됩니다. (중복 실행을 건너뜁니다.)")
+            sys.exit(0)
+    except OSError:
+        pass
+
     import uvicorn
     no_reload = os.getenv("PIRU_NO_RELOAD", "").lower() in ("1", "true", "yes")
     print(f"[{settings.BOT_NAME}] 중앙 허브 서버를 시작합니다. (http://{settings.SERVER_HOST}:{settings.SERVER_PORT})")

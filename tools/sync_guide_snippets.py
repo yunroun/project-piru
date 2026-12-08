@@ -30,8 +30,8 @@ SNIPPET_SPECS: List[Tuple[str, str, str, int]] = [
     ("server-run", "server.py", 'if __name__ == "__main__":', 31),
     ("health-route", "server.py", '@app.get("/health")', 8),
     # 본 강의
-    ("mount", "server.py", '    allow_headers=["Authorization", "Content-Type"],', 5),
-    ("chat", "server.py", '@app.post("/chat", dependencies=[Depends(verify_access_token)])', 13),
+    ("mount", "server.py", '    allow_headers=["Authorization", "Content-Type"],', 6),
+    ("chat", "server.py", '@app.post("/chat", dependencies=[Depends(verify_access_token)])', 19),
     ("ws-open", "server.py", "            function connectWebSocket() {", 10),
     ("ws-send", "server.py", "                // 웹소켓 메시지 전송", 4),
     ("ws-thread", "server.py", '            user_msg = data.get("message", "").strip()', 5),

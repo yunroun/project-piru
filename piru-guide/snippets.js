@@ -12,7 +12,7 @@ const snippets = {
   ],
   "chat-request": [
     "server.py",
-    1847,
+    1853,
     "class ChatRequest(BaseModel):\n    message: str\n    session_id: str = \"default_device\"\n    target_device: Optional[str] = None"
   ],
   "gitignore": [
@@ -22,42 +22,42 @@ const snippets = {
   ],
   "server-run": [
     "server.py",
-    2331,
+    2343,
     "if __name__ == \"__main__\":\n    import os\n    import socket\n    import sys\n\n    disable_powershell_quick_edit()\n\n    # 이미 커스텀 셸이나 다른 터미널에서 8088 포트로 허브 서버가 실행 중이면 WinError 10013 대신 친절하게 안내\n    try:\n        with socket.create_connection((\"127.0.0.1\", settings.SERVER_PORT), timeout=0.35):\n            print(\n                f\"[{settings.BOT_NAME}] 중앙 허브 서버가 이미 실행 중입니다! \"\n                f\"(http://127.0.0.1:{settings.SERVER_PORT})\"\n            )\n            print(\"브라우저에서 위 주소로 바로 접속하시면 됩니다. (중복 실행을 건너뜁니다.)\")\n            sys.exit(0)\n    except OSError:\n        pass\n\n    import uvicorn\n    no_reload = os.getenv(\"PIRU_NO_RELOAD\", \"\").lower() in (\"1\", \"true\", \"yes\")\n    print(f\"[{settings.BOT_NAME}] 중앙 허브 서버를 시작합니다. (http://{settings.SERVER_HOST}:{settings.SERVER_PORT})\")\n    uvicorn.run(\n        \"server:app\",\n        host=settings.SERVER_HOST,\n        port=settings.SERVER_PORT,\n        reload=not no_reload,\n        reload_dirs=[\"core\", \"tools\"],\n        reload_includes=[\"*.py\"],\n        reload_excludes=[\"*.log\", \"*.txt\", \"*.json\", \"data/*\", \"brain/*\", \"scratch/*\", \"WORK_LOG.txt\", \"PROJECT_PLAN.md\"]\n    )"
   ],
   "health-route": [
     "server.py",
-    1856,
+    1862,
     "@app.get(\"/health\")\ndef health_check():\n    return {\n        \"status\": \"online\",\n        \"bot_name\": settings.BOT_NAME,\n        \"model\": settings.DEFAULT_MODEL,\n        \"connected_devices\": list(manager.active_connections.keys())\n    }"
   ],
   "mount": [
     "server.py",
-    39,
-    "    allow_headers=[\"Authorization\", \"Content-Type\"],\n)\napp.include_router(create_boot_shell_router(guard=SafeActionGuard()))\n\nbrain = PiruBrain()"
+    42,
+    "    allow_headers=[\"Authorization\", \"Content-Type\"],\n)\napp.include_router(create_boot_shell_router(guard=SafeActionGuard()))\napp.include_router(create_sleep_overlay_router(sleep_watcher.handle_overlay_event, sleep_watcher.get_status, sleep_watcher.can_open_workspace))\n\nbrain = PiruBrain()"
   ],
   "chat": [
     "server.py",
-    2197,
-    "@app.post(\"/chat\", dependencies=[Depends(verify_access_token)])\nasync def chat_endpoint(req: ChatRequest, request: Request):\n    from core.permissions import permission_manager, resolve_client_host\n    client_host = resolve_client_host(request.client.host if request.client else \"\", request.headers)\n    permission_manager.register_session(req.session_id, client_host=client_host)\n    if req.target_device and req.target_device in manager.active_connections and req.target_device != req.session_id:\n        await manager.send_to_device(req.target_device, {\n            \"type\": \"device_command\",\n            \"from_device\": req.session_id,\n            \"message\": req.message,\n        })\n    reply = await brain.think_and_reply(req.message, session_id=req.session_id)\n    return {\"reply\": reply, \"target_device\": req.target_device or req.session_id}"
+    2203,
+    "@app.post(\"/chat\", dependencies=[Depends(verify_access_token)])\nasync def chat_endpoint(req: ChatRequest, request: Request):\n    if req.session_id == \"voice_pc\" and is_sleep_voice_command(req.message):\n        _require_local(request)\n        started = await asyncio.to_thread(sleep_watcher.trigger_sleep_sequence, reason=\"voice_command\")\n        reply = \"잠시 쉬고 있겠습니다.\" if started else \"절전 오버레이를 시작하지 못했습니다.\"\n        return {\"reply\": reply, \"target_device\": req.session_id}\n\n    from core.permissions import permission_manager, resolve_client_host\n    client_host = resolve_client_host(request.client.host if request.client else \"\", request.headers)\n    permission_manager.register_session(req.session_id, client_host=client_host)\n    if req.target_device and req.target_device in manager.active_connections and req.target_device != req.session_id:\n        await manager.send_to_device(req.target_device, {\n            \"type\": \"device_command\",\n            \"from_device\": req.session_id,\n            \"message\": req.message,\n        })\n    reply = await brain.think_and_reply(req.message, session_id=req.session_id)\n    return {\"reply\": reply, \"target_device\": req.target_device or req.session_id}"
   ],
   "ws-open": [
     "server.py",
-    1647,
+    1653,
     "            function connectWebSocket() {\n                ws = new WebSocket(wsUrl);\n\n                ws.onopen = () => {\n                    console.log(\"[Piru WebSocket] 서버 연결 성공\");\n                    if (connBadge) {\n                        connBadge.textContent = \"Online\";\n                        connBadge.style.color = \"#3fb950\";\n                    }\n                };"
   ],
   "ws-send": [
     "server.py",
-    1819,
+    1825,
     "                // 웹소켓 메시지 전송\n                ws.send(JSON.stringify({ message: text, thread_id: activeThreadId }));\n                userInput.value = \"\";\n                currentPiruMsgElement = null;"
   ],
   "ws-thread": [
     "server.py",
-    2281,
+    2293,
     "            user_msg = data.get(\"message\", \"\").strip()\n            target_device = data.get(\"target_device\")\n            # [5-7] 클라이언트가 보고 있는 스레드로 맥락을 맞춤 (탭 여러 개·재접속 시에도 일관성 유지)\n            if user_msg and data.get(\"thread_id\"):\n                memory.set_active_thread(device_id, str(data.get(\"thread_id\")))"
   ],
   "ws-display": [
     "server.py",
-    1684,
+    1690,
     "                    if (data.type === \"stream_chunk\") {\n                        if (!currentPiruMsgElement) {\n                            currentPiruMsgElement = document.createElement(\"div\");\n                            currentPiruMsgElement.className = \"message piru-msg\";\n                            currentPiruRawText = \"\";\n                            chatBox.appendChild(currentPiruMsgElement);\n                        }\n                        currentPiruRawText += data.chunk;\n                        currentPiruMsgElement.innerHTML = `<div class=\"piru-label\">피루 (Piru)</div>` + renderSafeMarkdown(currentPiruRawText);\n                        chatBox.scrollTop = chatBox.scrollHeight;\n                    } else if (data.type === \"stream_end\") {\n                        const spokenText = currentPiruRawText;\n                        currentPiruMsgElement = null;\n                        currentPiruRawText = \"\";\n                        sendBtn.disabled = false;\n                        userInput.disabled = false;\n                        stopBtn.style.display = \"none\";\n                        userInput.focus();"
   ],
   "collect": [
@@ -67,7 +67,7 @@ const snippets = {
   ],
   "stream": [
     "server.py",
-    2294,
+    2306,
     "            if user_msg:\n                print(f\"\\n[Hub Message from '{device_id}'] > {user_msg}\")\n                _register_ws_surface()\n                # 피루 실시간 스트리밍 답변 생성\n                async for chunk in brain.think_and_reply_stream(user_msg, session_id=device_id):\n                    await websocket.send_json({\n                        \"type\": \"stream_chunk\",\n                        \"chunk\": chunk\n                    })\n                await websocket.send_json({\"type\": \"stream_end\"})\n                print(f\"[Hub Message to '{device_id}'] 답변 전송 완료\\n\")\n\n    except WebSocketDisconnect:\n        manager.disconnect(device_id)"
   ],
   "brain": [
@@ -87,7 +87,7 @@ const snippets = {
   ],
   "monitor-data": [
     "server.py",
-    240,
+    246,
     "@app.get(\"/monitor/data\", dependencies=[Depends(verify_access_token)])\ndef llm_monitor_data(days: int = 14):\n    \"\"\"최근 N일간의 LLM 호출량, 토큰, 예상 API 비용, 평균 응답속도, 실시간 서킷 브레이커 및 Failover 이력을 반환합니다.\"\"\"\n    from core.llm_telemetry import llm_telemetry\n    from core.brain import model_health_manager\n\n    summary = llm_telemetry.get_dashboard_summary(days=days)\n    import os as _os\n    summary[\"billing_tier\"] = _os.getenv(\"GEMINI_BILLING_TIER\", \"free\").strip().lower()\n    t2_providers = settings.get_tier2_providers()\n    summary[\"live_health\"] = {\n        \"tier1_models\": model_health_manager.get_health_snapshot(),\n        \"tier2_configured\": bool(t2_providers),\n        \"tier2_model\": \" → \".join(f\"{p['name'].split()[-1]}:{p['model']}\" for p in t2_providers) if t2_providers else \"\",\n        \"tier2_providers\": [f\"{p['name']}: {p['model']}\" for p in t2_providers],\n        \"tier3_ollama_enabled\": bool(settings.OLLAMA_ENABLED),\n        \"tier3_model\": settings.OLLAMA_MODEL if settings.OLLAMA_ENABLED else \"\",\n    }"
   ],
   "node-response": [
@@ -162,12 +162,12 @@ const snippets = {
   ],
   "intro": [
     "core/boot_shell_assets/intro.js",
-    42,
+    48,
     "  function setPhase(name) {\n    phase = name;\n    body.dataset.intro = name;\n    const choices = document.querySelector(\".choices\");\n    if (choices) choices.inert = name !== \"revealed\";\n  }"
   ],
   "rms": [
     "core/boot_shell_assets/shell.js",
-    403,
+    414,
     "function speechRms() {\n  if (!analyser || audioContext?.state !== \"running\") return 0;\n  analyser.getFloatTimeDomainData(samples);\n  let squares = 0;\n  for (const sample of samples) squares += sample * sample;\n  return Math.sqrt(squares / samples.length);\n}"
   ],
   "stt": [
@@ -177,12 +177,12 @@ const snippets = {
   ],
   "cache": [
     "core/boot_shell_ui.py",
-    362,
+    379,
     "        text = greeting_text()\n        wav_cache = greeting_cache.with_suffix(\".wav.cache\")\n        gemini_profile = (DEFAULT_GEMINI_TTS_MODEL, GREETING_GEMINI_VOICE, DEFAULT_GEMINI_TTS_STYLE, text)\n        gemini_key = _greeting_key(\"gemini-boot-v2\", *gemini_profile)\n        # 이전 버전의 WAV도 동일 모델·음성·스타일·문구일 때만 재사용합니다.\n        legacy_gemini_key = _greeting_key(\"gemini\", *gemini_profile)\n        gemini_headers = {**NO_STORE, \"X-Piru-Greeting-Voice\": GREETING_GEMINI_VOICE}\n        edge_headers = {**NO_STORE, \"X-Piru-Greeting-Voice\": GREETING_VOICE}\n        async def split_headers(audio: bytes) -> dict:\n            split = await asyncio.to_thread(greeting_split_ms, audio, text)\n            return {\"X-Piru-Greeting-Split\": str(split)} if split else {}\n\n        cached_wav = await asyncio.to_thread(_read_greeting, wav_cache, gemini_key, legacy_gemini_key)\n        if cached_wav is not None:\n            audio, _ = cached_wav\n            if audio.startswith(b\"RIFF\") and audio[8:12] == b\"WAVE\":\n                return Response(audio, media_type=\"audio/wav\", headers={\n                    **gemini_headers, **await split_headers(audio), \"X-Piru-Greeting-Source\": \"gemini-cache\"})"
   ],
   "tts": [
     "core/boot_shell_ui.py",
-    381,
+    398,
     "        with tempfile.TemporaryDirectory(prefix=\"piru-greeting-\") as directory:\n            wav = Path(directory) / \"greeting.wav\"\n            voice = PiruTTS(follow_mode=False, gemini_model=DEFAULT_GEMINI_TTS_MODEL,\n                            gemini_voice=GREETING_GEMINI_VOICE, gemini_style=DEFAULT_GEMINI_TTS_STYLE)\n            audio = b\"\"\n            try:\n                if await voice.synthesize_gemini_wav(text, wav, timeout=16):\n                    audio = await asyncio.to_thread(wav.read_bytes)\n            except OSError:\n                pass\n            if audio.startswith(b\"RIFF\") and audio[8:12] == b\"WAVE\":\n                await asyncio.to_thread(_write_greeting, wav_cache, gemini_key, audio, \"[]\")\n                return Response(audio, media_type=\"audio/wav\", headers={\n                    **gemini_headers, **await split_headers(audio), \"X-Piru-Greeting-Source\": \"gemini-live\"})\n\n            key = _greeting_key(\"edge\", GREETING_VOICE, GREETING_RATE, GREETING_PITCH, text)\n            cached = await asyncio.to_thread(_read_greeting, greeting_cache, key)\n            if cached is not None:\n                audio, marks = cached\n                return Response(audio, media_type=\"audio/mpeg\", headers={**edge_headers, \"X-Piru-Greeting-Source\": \"edge-cache\", \"X-Piru-Speech-Marks\": marks})\n"
   ],
   "tts-sdk": [
@@ -227,12 +227,12 @@ const snippets = {
   ],
   "archive-browser": [
     "server.py",
-    1173,
+    1179,
     "            async function loadThreadMessages(threadId, focusMid) {\n                try {\n                    let data = await api(\"/threads/\" + threadId + \"/messages?limit=300\");\n                    if (focusMid && !data.messages.some((m) => m.id === focusMid)) data = await api(\"/threads/\" + threadId + \"/messages?limit=2000\");\n                    if (threadId !== activeThreadId) return;\n                    chatBox.innerHTML = \"\";\n                    const ctxFrom = (data.thread && data.thread.context_from) || 0;\n                    let dividerShown = false;\n                    for (const m of data.messages) {"
   ],
   "archive-route": [
     "server.py",
-    1968,
+    1974,
     "@app.get(\"/threads/{thread_id}/messages\", dependencies=[Depends(verify_access_token)])\ndef thread_messages(thread_id: str, limit: int = 300, before_id: int = 0):\n    th = _thread_or_404(thread_id)\n    return {\"thread\": th, \"messages\": memory.archive.get_messages(thread_id, limit=limit, before_id=before_id or None)}"
   ],
   "archive-read": [
@@ -247,12 +247,12 @@ const snippets = {
   ],
   "token": [
     "server.py",
-    45,
+    49,
     "def verify_access_token(request: Request) -> None:\n    \"\"\"PIRU_ACCESS_TOKEN이 설정된 경우 Bearer 헤더 또는 ?token= 쿼리를 검증합니다.\"\"\"\n    expected = settings.PIRU_ACCESS_TOKEN\n    if not expected:\n        return\n    auth_header = request.headers.get(\"Authorization\", \"\")\n    bearer = auth_header[7:].strip() if auth_header.startswith(\"Bearer \") else \"\"\n    query_token = request.query_params.get(\"token\", \"\").strip()\n    if bearer != expected and query_token != expected:\n        raise HTTPException(status_code=401, detail=\"유효한 PIRU_ACCESS_TOKEN이 필요합니다.\")\n"
   ],
   "test": [
     "tests/test_boot_shell.py",
-    27,
+    28,
     "def load_tests(loader, suite, pattern):\n    # 일반 unittest 실행도 프로젝트의 data/ 대신 복제한 임시 루트를 사용합니다.\n    if os.environ.get(\"PIRU_BOOT_TEST_ROOT\") == str(PROJECT) and not (PROJECT / \".env\").exists():\n        return suite\n\n    def isolated():\n        with tempfile.TemporaryDirectory(prefix=\"piru-boot-tests-\") as directory:\n            root = Path(directory)\n            for name in (\"core\", \"tools\", \"voice\", \"tests\"):\n                shutil.copytree(PROJECT / name, root / name, ignore=shutil.ignore_patterns(\"__pycache__\"))\n            for name in (\"server.py\", \"setup_boot_shell.py\"):\n                shutil.copy2(PROJECT / name, root / name)\n            env = {**os.environ, \"PIRU_BOOT_TEST_ROOT\": str(root), \"PYTHONUTF8\": \"1\", \"GEMINI_API_KEY\": \"\"}\n            env.pop(\"PYTHONPATH\", None)\n            result = subprocess.run(\n                [sys.executable, \"-m\", \"unittest\", \"discover\", \"-s\", \"tests\", \"-p\", \"test_boot_shell.py\", \"-v\"],\n                cwd=root, env=env, capture_output=True, encoding=\"utf-8\", timeout=90,\n            )\n            if result.returncode:\n                raise AssertionError(result.stdout + result.stderr)"
   ]
 };

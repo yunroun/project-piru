@@ -147,12 +147,38 @@ async function copyText(text, button, target, defaultLabel = "코드 복사") {
 
 const TOKEN_RE = /(#.*$|\/\/.*$|@[A-Za-z_][\w.]*|f?r?b?"(?:\\.|[^"\\])*"|f?r?b?'(?:\\.|[^'\\])*'|\b(?:async|await|def|class|if|elif|else|for|while|in|return|yield|try|except|finally|with|as|from|import|raise|pass|del|and|or|not|is|None|True|False|function|const|let|var|new|null|undefined)\b|\b\d+(?:\.\d+)?\b)/g;
 
-function highlightCodeLine(line, container) {
+function highlightCodeLine(line, container, state) {
+  let pos = 0;
+  if (state?.triple) {
+    const end = line.indexOf(state.triple);
+    if (end === -1) {
+      container.append(element("span", line, { class: "tok-str" }));
+      return;
+    }
+    const splitAt = end + 3;
+    container.append(element("span", line.slice(0, splitAt), { class: "tok-str" }));
+    state.triple = null;
+    pos = splitAt;
+  }
+  const rest = line.slice(pos);
+  // 같은 줄에 닫히지 않는 삼중 따옴표(""" 또는 ''') 시작 감지
+  const tripleMatch = /("""|''')/.exec(rest);
+  if (tripleMatch) {
+    const idx = tripleMatch.index;
+    const q = tripleMatch[1];
+    const closeIdx = rest.indexOf(q, idx + 3);
+    if (closeIdx === -1) {
+      highlightCodeLine(rest.slice(0, idx), container, null);
+      container.append(element("span", rest.slice(idx), { class: "tok-str" }));
+      if (state) state.triple = q;
+      return;
+    }
+  }
   let last = 0;
   TOKEN_RE.lastIndex = 0;
   let match;
-  while ((match = TOKEN_RE.exec(line)) !== null) {
-    if (match.index > last) container.append(document.createTextNode(line.slice(last, match.index)));
+  while ((match = TOKEN_RE.exec(rest)) !== null) {
+    if (match.index > last) container.append(document.createTextNode(rest.slice(last, match.index)));
     const tok = match[0];
     let cls = "tok-kw";
     if (tok.startsWith("#") || tok.startsWith("//")) cls = "tok-com";
@@ -162,7 +188,7 @@ function highlightCodeLine(line, container) {
     container.append(element("span", tok, { class: cls }));
     last = match.index + tok.length;
   }
-  if (last < line.length) container.append(document.createTextNode(line.slice(last)));
+  if (last < rest.length) container.append(document.createTextNode(rest.slice(last)));
 }
 
 function projectRootPath() {
@@ -197,9 +223,10 @@ function renderSnippet(key, notes, id) {
   explanation.append(element("h3", "줄별 해설"));
   const selector = element("div", "", { class: "note-list", role: "group", "aria-label": "해설을 볼 줄 선택" });
   const output = element("p", "", { class: "note-output", "aria-live": "polite", id: id + "-note" });
+  const hlState = { triple: null };
   const rendered = lines.map((line, index) => {
     const node = element("span", "", { class: "source-line", "data-line": String(firstLine + index) });
-    highlightCodeLine(line, node);
+    highlightCodeLine(line, node, hlState);
     code.append(node, document.createTextNode(index === lines.length - 1 ? "" : "\n"));
     return node;
   });

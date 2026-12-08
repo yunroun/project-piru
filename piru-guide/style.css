@@ -25,6 +25,7 @@
 }
 :root[data-theme="dark"] .nav-group a:hover { background: #222e38; }
 :root[data-theme="dark"] .nav-group a[aria-current] { background: #2c2422; color: #f6baa0; }
+:root[data-theme="dark"] .completed { color: #88c9a1; }
 :root[data-theme="dark"] .flow button { background: #182129; color: var(--ink); }
 :root[data-theme="dark"] .flow button[aria-pressed="true"] { background: #2d2320; border-color: #c87b60; color: #ffd4be; }
 :root[data-theme="dark"] .code-notes { background: #182129; }

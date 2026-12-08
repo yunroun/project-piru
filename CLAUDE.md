@@ -13,3 +13,4 @@
    - `tempfile.mkdtemp()` 격리 테스트 통과 (실제 `data/` 오염 금지)
    - `PROJECT_PLAN.md`, `PIRU_GUIDE.txt`, `TEST_CHECKLIST.txt`, `WORK_LOG.txt` 동기화
 6. **멀티 에이전트 협업**: Antigravity · Codex와 병행 사용 중이므로, 같은 파일을 동시에 수정하지 말고 작업 전후 `git status`를 확인하십시오.
+7. **역할과 담당 구역 (`AGENTS.md` 6장)**: Claude Code는 시스템운영실입니다. 주 담당은 `core/`(`boot_shell_assets/` 제외)·`server.py`·권한·보안·Windows 통합·`voice/`이고, 다른 실 결과의 코드 리뷰도 맡습니다. 구역 밖 파일은 "넘길 일"로 보고하고 멈추십시오. 실제 허브는 띄우거나 재시작하지 말고 사용자에게 요청하십시오.
