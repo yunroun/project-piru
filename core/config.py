@@ -26,10 +26,34 @@ class Settings:
     GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "")
     DEFAULT_MODEL: str = os.getenv("DEFAULT_MODEL", "gemini-3.5-flash")
 
-    # LLM 설정 (Tier 2: 타사 클라우드 백업 - OpenAI / Groq 호환 API)
+    # LLM 설정 (Tier 2-1: 1순위 예비 클라우드 - Groq / OpenAI 호환 API)
     SECONDARY_LLM_API_KEY: str = os.getenv("SECONDARY_LLM_API_KEY", "")
     SECONDARY_LLM_BASE_URL: str = os.getenv("SECONDARY_LLM_BASE_URL", "https://api.groq.com/openai/v1")
-    SECONDARY_LLM_MODEL: str = os.getenv("SECONDARY_LLM_MODEL", "llama-3.3-70b-versatile")
+    SECONDARY_LLM_MODEL: str = os.getenv("SECONDARY_LLM_MODEL", "qwen/qwen3.8-27b")
+
+    # LLM 설정 (Tier 2-2: 2순위 예비 클라우드 - OpenRouter)
+    OPENROUTER_API_KEY: str = os.getenv("OPENROUTER_API_KEY", os.getenv("SECONDARY_LLM_2_API_KEY", ""))
+    OPENROUTER_BASE_URL: str = os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1")
+    OPENROUTER_MODEL: str = os.getenv("OPENROUTER_MODEL", "openrouter/free")
+
+    def get_tier2_providers(self) -> list[dict]:
+        """설정된 Tier 2 예비 클라우드 목록을 우선순위(1순위 Groq -> 2순위 OpenRouter) 순으로 반환합니다."""
+        providers: list[dict] = []
+        if self.SECONDARY_LLM_API_KEY.strip():
+            providers.append({
+                "name": "Tier 2-1 Groq",
+                "base_url": self.SECONDARY_LLM_BASE_URL.strip(),
+                "api_key": self.SECONDARY_LLM_API_KEY.strip(),
+                "model": self.SECONDARY_LLM_MODEL.strip(),
+            })
+        if self.OPENROUTER_API_KEY.strip():
+            providers.append({
+                "name": "Tier 2-2 OpenRouter",
+                "base_url": self.OPENROUTER_BASE_URL.strip(),
+                "api_key": self.OPENROUTER_API_KEY.strip(),
+                "model": self.OPENROUTER_MODEL.strip(),
+            })
+        return providers
 
     # LLM 설정 (Tier 3: 로컬 오프라인 비상 두뇌 - Ollama)
     OLLAMA_BASE_URL: str = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434")

@@ -21,6 +21,9 @@ data/master_profile.json
 data/memory.json
 data/episodic_memory.json
 data/voiceprint.npy
+data/voice_ref/
+data/boot_shell_voice/
+data/boot_shell_profile/
 data/avatar/
 data/wakeword_templates.npz
 data/wakeword_templates.tmp.npz
@@ -64,6 +67,13 @@ data/permission_policy.json
 data/logs/
 data/backups/
 data/boot_shell_voice/
+data/boot_shell_profile/
+data/sleep_overlay_profile/
+data/piru_manager_profile/
+data/piru_power_state.json
+data/piru_power_state.json.tmp
+data/piru_manager.ico
+data/repair_cases/
 
 # Personal Working Notes & Checklists (구동에 불필요한 개인 작업 문서)
 PROJECT_PLAN.md

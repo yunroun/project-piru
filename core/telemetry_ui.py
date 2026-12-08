@@ -362,8 +362,13 @@ TELEMETRY_DASHBOARD_HTML = r"""<!DOCTYPE html>
             document.getElementById("kpi-tokens").textContent = fmtNum(ov.total_tokens);
             document.getElementById("kpi-tokens-sub").textContent = `입력 ${fmtNum(ov.prompt_tokens)} · 출력 ${fmtNum(ov.completion_tokens)}`;
 
-            document.getElementById("kpi-cost").textContent = `$${Number(ov.cost_usd || 0).toFixed(4)}`;
-            document.getElementById("kpi-cost-sub").textContent = `약 ₩${fmtNum(Math.round(ov.cost_krw || 0))} (오늘 ₩${fmtNum(Math.round(ov.today_cost_krw || 0))})`;
+            if (data.billing_tier === "free") {
+                document.getElementById("kpi-cost").textContent = "₩0 (무료 티어)";
+                document.getElementById("kpi-cost-sub").textContent = `유료 환산 참고: $${Number(ov.cost_usd || 0).toFixed(4)} (약 ₩${fmtNum(Math.round(ov.cost_krw || 0))})`;
+            } else {
+                document.getElementById("kpi-cost").textContent = `$${Number(ov.cost_usd || 0).toFixed(4)}`;
+                document.getElementById("kpi-cost-sub").textContent = `약 ₩${fmtNum(Math.round(ov.cost_krw || 0))} (오늘 ₩${fmtNum(Math.round(ov.today_cost_krw || 0))})`;
+            }
 
             document.getElementById("kpi-latency").textContent = `${fmtNum(ov.avg_latency_ms)} ms`;
             document.getElementById("kpi-p95").textContent = `P95 ${fmtNum(ov.p95_latency_ms)}ms`;
