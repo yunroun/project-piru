@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import List, Tuple
 
 from core.subagents.base import BaseSubAgent, LLMCaller
+from core.subagents.repair_draft import RepairDraftWorker
 from core.config import settings
 from core.life_profile import life_profile
 from tools.registry import registry

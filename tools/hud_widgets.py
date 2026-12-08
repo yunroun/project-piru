@@ -95,14 +95,17 @@ class HudDataService:
             data["online"] = False
         return data
 
-    def todo(self, action: str, todo_id: Optional[int] = None, task: str = "") -> Dict[str, Any]:
+    def todo(self, action: str, todo_id: Optional[int] = None, task: str = "",
+             target_id: Optional[int] = None, after: bool = False) -> Dict[str, Any]:
         try:
-            todos = self.client.request("POST", "/command-center/todo", {"action": action, "id": todo_id, "task": task})
+            todos = self.client.request("POST", "/command-center/todo", {
+                "action": action, "id": todo_id, "task": task, "target_id": target_id, "after": after,
+            })
             return {"todos": todos, "online": True}
         except HubOffline:
             from core import command_center as cc
             try:
-                return {"todos": cc.todo_action(action, todo_id, task), "online": False}
+                return {"todos": cc.todo_action(action, todo_id, task, target_id, after), "online": False}
             except (KeyError, ValueError) as e:
                 raise HubError(str(e).strip("'\"")) from e
 
@@ -159,6 +162,9 @@ class HudSidePanel(tk.Frame):
         self._tick_job = None
         self._reload_at = 0.0
         self._todo_sig = None
+        self._todo_drag = None
+        self._todo_drop = None
+        self._todo_moving = False
         self._memo_sig = None
         self._alive = True
         self._ui_queue: "queue.SimpleQueue[Callable[[], None]]" = queue.SimpleQueue()
@@ -235,8 +241,19 @@ class HudSidePanel(tk.Frame):
         self.todo_entry.pack(side="left", fill="x", expand=True, ipady=3)
         self.todo_entry.bind("<Return>", lambda e: self._add_todo())
         self._button(add_row, "추가", self._add_todo).pack(side="right", padx=(4, 0))
-        self.todo_list = tk.Frame(tb, bg=CARD)
-        self.todo_list.pack(fill="x")
+        self._button(add_row, "시간순", lambda: self._arrange_todo("time_order")).pack(side="right", padx=(4, 0))
+        todo_wrap = tk.Frame(tb, bg=CARD)
+        todo_wrap.pack(fill="x")
+        self.todo_canvas = tk.Canvas(todo_wrap, bg=CARD, highlightthickness=0, bd=0, height=210)
+        self.todo_scroll = tk.Scrollbar(todo_wrap, orient="vertical", command=self.todo_canvas.yview, width=10)
+        self.todo_canvas.configure(yscrollcommand=self.todo_scroll.set)
+        self.todo_canvas.pack(side="left", fill="both", expand=True)
+        self.todo_list = tk.Frame(self.todo_canvas, bg=CARD)
+        self._todo_win = self.todo_canvas.create_window((0, 0), window=self.todo_list, anchor="nw")
+        self.todo_list.bind("<Configure>", self._sync_todo_scroll)
+        self.todo_canvas.bind("<Configure>", lambda e: self.todo_canvas.itemconfigure(self._todo_win, width=e.width))
+        self.todo_canvas.bind("<MouseWheel>", self._on_todo_wheel)
+        self.todo_list.bind("<MouseWheel>", self._on_todo_wheel)
 
         # 📝 퀵 메모
         _, mb, self.badge_memo = self._card("📝 퀵 메모")
@@ -352,7 +369,28 @@ class HudSidePanel(tk.Frame):
         self._render_timers()
         self._render_memos()
 
+    def _sync_todo_scroll(self, _event=None):
+        self.todo_canvas.configure(scrollregion=self.todo_canvas.bbox("all"))
+        req_h = self.todo_list.winfo_reqheight()
+        target_h = min(max(req_h, 48), 220)
+        self.todo_canvas.configure(height=target_h)
+        if req_h > 220:
+            if not self.todo_scroll.winfo_ismapped():
+                self.todo_scroll.pack(side="right", fill="y", padx=(2, 0))
+        else:
+            if self.todo_scroll.winfo_ismapped():
+                self.todo_scroll.pack_forget()
+            self.todo_canvas.yview_moveto(0)
+
+    def _on_todo_wheel(self, event):
+        if self.todo_list.winfo_reqheight() > self.todo_canvas.winfo_height():
+            step = -1 if event.delta > 0 else 1
+            self.todo_canvas.yview_scroll(step, "units")
+        return "break"
+
     def _render_todos(self, force: bool = False):
+        if self._todo_drag is not None:
+            return
         todos = self.data.get("todos") or {}
         if "error" in todos:
             self.badge_todo.config(text="불러오기 실패", fg="#f87171")
@@ -368,33 +406,112 @@ class HudSidePanel(tk.Frame):
         if not pending and not done:
             tk.Label(self.todo_list, text="할 일이 없습니다. 위에 입력 후 Enter", fg="#64748b", bg=CARD,
                      font=self.f_small).pack(anchor="w")
+            self.todo_list.after(10, self._sync_todo_scroll)
             return
-        for t in pending[:MAX_PENDING_ROWS]:
+        for t in pending[:50]:
             self._todo_row(t, done=False)
-        if len(pending) > MAX_PENDING_ROWS:
-            tk.Label(self.todo_list, text=f"외 {len(pending) - MAX_PENDING_ROWS}개 (웹 대시보드에서 전체 보기)",
+        if len(pending) > 50:
+            tk.Label(self.todo_list, text=f"외 {len(pending) - 50}개 (웹 대시보드에서 전체 보기)",
                      fg="#64748b", bg=CARD, font=self.f_small).pack(anchor="w")
         for t in done[-MAX_DONE_ROWS:]:
             self._todo_row(t, done=True)
+        self.todo_list.after(10, self._sync_todo_scroll)
 
     def _todo_row(self, t: Dict[str, Any], done: bool):
         row = tk.Frame(self.todo_list, bg=CARD)
         row.pack(fill="x", pady=1)
+        tid = t.get("id")
+        row.todo_id = tid
+        row.todo_pending = not done
+        if not done:
+            grip = tk.Label(row, text="☰", fg=ACCENT, bg=CARD, cursor="fleur", takefocus=True, padx=3)
+            grip.pack(side="left")
+            row.todo_grip = grip
+            grip.bind("<ButtonPress-1>", lambda e: self._start_todo_drag(e, row))
+            grip.bind("<B1-Motion>", self._track_todo_drag)
+            grip.bind("<ButtonRelease-1>", self._finish_todo_drag)
+            grip.bind("<MouseWheel>", self._on_todo_wheel)
+            for key, step in (("Up", -1), ("Down", 1)):
+                grip.bind(f"<{key}>", lambda e, direction=step: self._step_todo(tid, direction))
         box = tk.Label(row, text="☑" if done else "☐", fg="#34d399" if done else "#cbd5e1", bg=CARD,
                        font=("Segoe UI Symbol", 11), cursor="hand2")
         box.pack(side="left")
         lbl = tk.Label(row, text=t.get("task", ""), fg="#64748b" if done else TEXT, bg=CARD,
                        font=self.f_done if done else self.f_body, anchor="w", justify="left",
-                       wraplength=PANEL_WIDTH - 90, cursor="hand2")
+                       wraplength=PANEL_WIDTH - 102, cursor="hand2")
         lbl.pack(side="left", fill="x", expand=True, padx=(3, 0))
-        tid = t.get("id")
         for w in (box, lbl):
             w.bind("<Button-1>", lambda e, i=tid: self._toggle_todo(i))
+        for w in (row, box, lbl):
+            w.bind("<MouseWheel>", self._on_todo_wheel)
         if not done:
             delete = tk.Label(row, text="✕", fg="#f87171", bg=CARD, font=self.f_small, cursor="hand2", padx=3)
             delete.pack(side="right")
             delete.bind("<Button-1>", lambda e, i=tid, name=t.get("task", ""): self._delete_todo(i, name))
-        row.todo_id = tid  # 테스트·디버깅용 식별자
+            delete.bind("<MouseWheel>", self._on_todo_wheel)
+
+    def _start_todo_drag(self, event, row):
+        if not self._todo_moving:
+            self._todo_drag = row.todo_id
+            event.widget.focus_set()
+
+    def _track_todo_drag(self, event):
+        if self._todo_drag is None:
+            return
+        top = self.todo_canvas.winfo_rooty()
+        bottom = top + self.todo_canvas.winfo_height()
+        if event.y_root < top + 16:
+            self.todo_canvas.yview_scroll(-1, "units")
+        elif event.y_root > bottom - 16:
+            self.todo_canvas.yview_scroll(1, "units")
+        if self._todo_drop:
+            self._todo_drop[0].configure(highlightthickness=0)
+        self._todo_drop = None
+        for row in self.todo_list.winfo_children():
+            if not getattr(row, "todo_pending", False) or row.todo_id == self._todo_drag:
+                continue
+            y = row.winfo_rooty()
+            height = row.winfo_height()
+            if y <= event.y_root < y + height:
+                row.configure(highlightbackground=ACCENT, highlightcolor=ACCENT, highlightthickness=1)
+                self._todo_drop = (row, event.y_root >= y + height / 2)
+                break
+
+    def _finish_todo_drag(self, event):
+        if self._todo_drag is None:
+            return
+        source, target = self._todo_drag, self._todo_drop
+        self._todo_drag = self._todo_drop = None
+        if target:
+            row, after = target
+            row.configure(highlightthickness=0)
+            self._arrange_todo("move", source, row.todo_id, after)
+        else:
+            self._render_todos()
+
+    def _step_todo(self, todo_id, direction):
+        ids = [todo["id"] for todo in (self.data.get("todos") or {}).get("pending", [])]
+        if todo_id in ids:
+            target = ids.index(todo_id) + direction
+            if 0 <= target < len(ids):
+                self._arrange_todo("move", todo_id, ids[target], direction > 0, restore_focus=True)
+        return "break"
+
+    def _arrange_todo(self, action, todo_id=None, target_id=None, after=False, restore_focus=False):
+        if self._todo_moving:
+            return
+        self._todo_moving = True
+
+        def apply_order(res):
+            self._after_todo(res)
+            if restore_focus:
+                for row in self.todo_list.winfo_children():
+                    if getattr(row, "todo_id", None) == todo_id and hasattr(row, "todo_grip"):
+                        row.todo_grip.focus_set()
+                        break
+
+        self._run(lambda: self.service.todo(action, todo_id, target_id=target_id, after=after),
+                  apply_order, on_done=lambda: setattr(self, "_todo_moving", False))
 
     def _render_memos(self):
         memos = self.data.get("memos") or {}

@@ -8,12 +8,45 @@ tools/plugins/todo_tool.py
 from __future__ import annotations
 
 import json
+import os
+import threading
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, Any, List
+from typing import Dict, Any, List, Optional
 from tools.base import BaseTool
 
 TODO_FILE_PATH = Path(__file__).resolve().parent.parent.parent / "data" / "todos.json"
+_TODO_LOCK = threading.RLock()
+
+
+@contextmanager
+def todo_transaction():
+    """Keep hub and offline HUD read/modify/write operations serialized."""
+    with _TODO_LOCK:
+        if os.name != "nt":
+            yield
+            return
+        import ctypes
+        from ctypes import wintypes
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+        kernel.CreateMutexW.restype = wintypes.HANDLE
+        kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        kernel.ReleaseMutex.argtypes = kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        handle = kernel.CreateMutexW(None, False, r"Local\PiruTodoStore")
+        if not handle:
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            if kernel.WaitForSingleObject(handle, 3000) not in (0, 0x80):
+                raise TimeoutError("할 일 목록을 갱신 중입니다. 다시 시도해 주세요.")
+            try:
+                yield
+            finally:
+                kernel.ReleaseMutex(handle)
+        finally:
+            kernel.CloseHandle(handle)
 
 
 def save_todos(todos: List[Dict[str, Any]]) -> None:
@@ -96,6 +129,7 @@ class TodoTool(BaseTool):
         return (
             "사용자의 할 일(To-do) 목록을 관리하는 도구입니다.\n"
             "- '오늘 할 일에 00 추가해줘': action='add', task='내용'\n"
+            "- '여러 개 할 일/루틴을 한꺼번에 추가해줘': action='add_batch', tasks=['할 일 1', '할 일 2', ...]\n"
             "- '남은 할 일 뭐 있어?', '투두리스트 보여줘': action='list'\n"
             "- '00 할 일 완료했어', '00 끝냈어': action='complete', task='내용 또는 번호'\n"
             "- '00 할 일 지워줘': action='delete', task='내용 또는 번호'"
@@ -108,20 +142,59 @@ class TodoTool(BaseTool):
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["add", "list", "complete", "delete"],
-                    "description": "수행할 작업: 'add'(할 일 추가), 'list'(목록 조회), 'complete'(완료 처리), 'delete'(삭제)"
+                    "enum": ["add", "add_batch", "list", "complete", "delete"],
+                    "description": "수행할 작업: 'add'(단건 추가), 'add_batch'(여러 할 일/루틴 한 번에 일괄 추가), 'list'(목록 조회), 'complete'(완료 처리), 'delete'(삭제)"
                 },
                 "task": {
                     "type": "string",
-                    "description": "추가/완료/삭제할 할 일의 내용 또는 목록 번호 (list 액션 시 생략 가능)"
+                    "description": "추가/완료/삭제할 할 일의 내용 또는 목록 번호 (list/add_batch 액션 시 생략 가능)"
+                },
+                "tasks": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "add_batch 액션 시 한꺼번에 추가할 할 일 문자열 목록"
                 }
             },
             "required": ["action"]
         }
 
-    async def execute(self, action: str, task: str = "", **kwargs) -> Dict[str, Any]:
+    async def execute(self, action: str, task: str = "", tasks: Optional[List[str]] = None, **kwargs) -> Dict[str, Any]:
+        from asyncio import to_thread
+
+        return await to_thread(self._execute, action, task, tasks)
+
+    def _execute(self, action: str, task: str, tasks: Optional[List[str]]) -> Dict[str, Any]:
+        with todo_transaction():
+            return self._execute_locked(action, task, tasks)
+
+    def _execute_locked(self, action: str, task: str, tasks: Optional[List[str]]) -> Dict[str, Any]:
         todos = self._load_todos()
-        clean_task = task.strip()
+        clean_task = (task or "").strip()
+
+        # 1-B. 여러 할 일 일괄 추가 (add_batch)
+        if action == "add_batch":
+            items = [str(x).strip() for x in (tasks or []) if str(x).strip()]
+            if not items and clean_task:
+                items = [line.strip(" -•*\t") for line in clean_task.splitlines() if line.strip(" -•*\t")]
+            if not items:
+                return {"status": "error", "message": "일괄 추가할 할 일 목록(tasks)이 비어 있습니다."}
+            now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
+            added = []
+            for item in items:
+                todos.append({
+                    "id": next_todo_id(todos),
+                    "task": item,
+                    "created_at": now_str,
+                    "completed": False,
+                })
+                added.append(item)
+            self._save_todos(todos)
+            return {
+                "status": "success",
+                "message": f"할 일 목록에 {len(added)}건을 한꺼번에 등록했습니다: " + ", ".join(added[:5]) + (" 외" if len(added) > 5 else ""),
+                "added_count": len(added),
+                "total_count": len([t for t in todos if not t.get("completed", False)]),
+            }
 
         # 1. 할 일 추가
         if action == "add":
@@ -139,7 +212,7 @@ class TodoTool(BaseTool):
             return {
                 "status": "success",
                 "message": f"할 일 목록에 '{clean_task}'(을)를 성공적으로 등록했습니다.",
-                "total_count": len([t for t in todos if not t['completed']])
+                "total_count": len([t for t in todos if not t.get("completed")])
             }
 
         # 2. 할 일 목록 조회

@@ -142,7 +142,7 @@ class PiruBrain:
 
         memory_context = (
             f"\n\n[현재 시스템 기준 일시: {current_time_str}]\n"
-            f"- 현재 시점과 년도({now.year}년)가 이미 시스템에 확실하게 주어져 있으므로, 일정 등록/조회/삭제 요청 시 'get_current_datetime'을 불필요하게 먼저 호출하지 말고 즉시 'google_calendar' 도구를 직접 호출하십시오.\n\n"
+            f"- 현재 시점과 년도({now.year}년)가 이미 시스템에 제공됩니다. 일정 등록·조회·삭제에는 'google_calendar'의 해당 동작을 사용하십시오. 기존 일정 수정이나 제목 정리에 새 일정 등록·동기화로 응답하지 마십시오.\n\n"
             f"[모든 디바이스 공용 기억 저장소 (Global Memory)]\n"
             f"- 사용자 호칭: {settings.USER_CALL_NAME} (풀네임: {settings.USER_NAME})\n"
             f"- 비서 전담 메모: {profile.get('notes', '소중한 파트너')}\n"
@@ -468,30 +468,38 @@ class PiruBrain:
         """Tier 1(Gemini) 실패 시 Tier 2(타사 클라우드) -> Tier 3(로컬 Ollama) 순서로 비상 전환합니다."""
         notices: List[str] = []
         tier2_attempted = False
+        last_t2_model = ""
         t1_model = self.health_manager.get_ranked_models()[0] if self.health_manager.base_models else "gemini"
 
-        # Tier 2: 타사 클라우드 백업 (API 키가 설정된 경우에만 가동)
-        if settings.SECONDARY_LLM_API_KEY:
+        # Tier 2: 타사 클라우드 백업 (1순위 Groq -> 2순위 OpenRouter 순차 시도)
+        prev_tier = "tier1_gemini"
+        prev_model = t1_model
+        for provider in settings.get_tier2_providers():
             tier2_attempted = True
-            print(f"[Emergency Brain - Tier 2] 타사 클라우드 '{settings.SECONDARY_LLM_MODEL}' 전환 시도")
+            p_name = provider["name"]
+            p_model = provider["model"]
+            last_t2_model = p_model
+            print(f"[Emergency Brain - {p_name}] 예비 클라우드 '{p_model}' 전환 시도")
             ok, reply, tool_notices = await self._run_openai_tier_fallback(
-                tier_name="Tier 2 Cloud",
-                base_url=settings.SECONDARY_LLM_BASE_URL,
-                api_key=settings.SECONDARY_LLM_API_KEY,
-                model=settings.SECONDARY_LLM_MODEL,
+                tier_name=p_name,
+                base_url=provider["base_url"],
+                api_key=provider["api_key"],
+                model=p_model,
                 user_message=user_message,
                 session_id=session_id,
                 timeout=20.0,
             )
             llm_telemetry.record_failover(
-                from_tier="tier1_gemini", to_tier="tier2_cloud",
-                from_model=t1_model, to_model=settings.SECONDARY_LLM_MODEL,
-                reason="Tier 1 Gemini 전 모델 응답 실패/과부하", stage="chat", resolved=ok,
+                from_tier=prev_tier, to_tier="tier2_cloud",
+                from_model=prev_model, to_model=p_model,
+                reason=f"{prev_tier} 응답 실패/과부하 -> {p_name} 전환", stage="chat", resolved=ok,
             )
             if ok:
-                notices.append(f"*(구글 Gemini 연결 지연으로 예비 클라우드 '{settings.SECONDARY_LLM_MODEL}'로 전환했습니다.)*\n\n")
+                notices.append(f"*(구글 Gemini 연결 지연으로 예비 클라우드 {p_name}('{p_model}')로 전환했습니다.)*\n\n")
                 notices.extend(tool_notices)
                 return True, reply, notices
+            prev_tier = "tier2_cloud"
+            prev_model = p_model
 
         # Tier 3: 로컬 오프라인 Ollama 비상 두뇌
         if settings.OLLAMA_ENABLED:
@@ -509,7 +517,7 @@ class PiruBrain:
             )
             llm_telemetry.record_failover(
                 from_tier="tier2_cloud" if tier2_attempted else "tier1_gemini", to_tier="tier3_ollama",
-                from_model=settings.SECONDARY_LLM_MODEL if tier2_attempted else t1_model, to_model=ollama_model,
+                from_model=last_t2_model if tier2_attempted else t1_model, to_model=ollama_model,
                 reason="Tier 2 예비 클라우드 실패 -> 로컬 전환" if tier2_attempted else "Tier 1 Gemini 전 모델 실패 -> 로컬 전환",
                 stage="chat", resolved=ok,
             )
@@ -566,15 +574,21 @@ class PiruBrain:
             {"role": "user", "content": user_prompt},
         ]
         tier2_tried = False
-        # Tier 2: 타사 클라우드 백업
-        if settings.SECONDARY_LLM_API_KEY:
+        last_t2_model = ""
+        # Tier 2: 타사 클라우드 백업 (1순위 Groq -> 2순위 OpenRouter 순차 시도)
+        prev_tier = "tier1_gemini"
+        prev_model = last_failed_t1 or "gemini"
+        for provider in settings.get_tier2_providers():
             tier2_tried = True
-            meter = CallMeter("tier2_cloud", settings.SECONDARY_LLM_MODEL, "resilient_text")
+            p_name = provider["name"]
+            p_model = provider["model"]
+            last_t2_model = p_model
+            meter = CallMeter("tier2_cloud", p_model, "resilient_text")
             try:
                 data = await self._call_openai_chat(
-                    settings.SECONDARY_LLM_BASE_URL,
-                    settings.SECONDARY_LLM_API_KEY,
-                    settings.SECONDARY_LLM_MODEL,
+                    provider["base_url"],
+                    provider["api_key"],
+                    p_model,
                     messages,
                     None,
                     25.0,
@@ -582,20 +596,22 @@ class PiruBrain:
                 text = (((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
                 meter.ok(data, success=bool(text))
                 llm_telemetry.record_failover(
-                    from_tier="tier1_gemini", to_tier="tier2_cloud",
-                    from_model=last_failed_t1 or "gemini", to_model=settings.SECONDARY_LLM_MODEL,
-                    reason="ResilientText Tier 1 실패 -> Tier 2 전환", stage="resilient_text", resolved=bool(text),
+                    from_tier=prev_tier, to_tier="tier2_cloud",
+                    from_model=prev_model, to_model=p_model,
+                    reason=f"ResilientText {prev_tier} 실패 -> {p_name} 전환", stage="resilient_text", resolved=bool(text),
                 )
                 if text:
                     return text
             except Exception as e:
                 meter.fail(e)
                 llm_telemetry.record_failover(
-                    from_tier="tier1_gemini", to_tier="tier2_cloud",
-                    from_model=last_failed_t1 or "gemini", to_model=settings.SECONDARY_LLM_MODEL,
-                    reason=f"Tier 2 실패: {str(e)[:80]}", stage="resilient_text", resolved=False,
+                    from_tier=prev_tier, to_tier="tier2_cloud",
+                    from_model=prev_model, to_model=p_model,
+                    reason=f"{p_name} 실패: {str(e)[:80]}", stage="resilient_text", resolved=False,
                 )
-                print(f"[ResilientText - Tier 2 실패]: {str(e)[:80]}")
+                print(f"[ResilientText - {p_name} 실패]: {str(e)[:80]}")
+            prev_tier = "tier2_cloud"
+            prev_model = p_model
 
         # Tier 3: 로컬 Ollama 비상 두뇌
         if settings.OLLAMA_ENABLED:
@@ -618,7 +634,7 @@ class PiruBrain:
                 meter.ok(data, success=bool(text))
                 llm_telemetry.record_failover(
                     from_tier="tier2_cloud" if tier2_tried else "tier1_gemini", to_tier="tier3_ollama",
-                    from_model=settings.SECONDARY_LLM_MODEL if tier2_tried else (last_failed_t1 or "gemini"),
+                    from_model=last_t2_model if tier2_tried else (last_failed_t1 or "gemini"),
                     to_model=ollama_model,
                     reason="ResilientText 클라우드 실패 -> 로컬 Ollama 전환", stage="resilient_text", resolved=bool(text),
                 )
@@ -632,6 +648,31 @@ class PiruBrain:
 
     @track_thinking  # [5-7] 반응형 아바타: 답변 생성 동안 '생각 중'
     async def think_and_reply_stream(self, user_message: str, session_id: str = "default") -> AsyncGenerator[str, None]:
+        from core.workflows import repair_feedback
+
+        surface, tier = permission_manager.get_session_tier(session_id)
+        local = surface == "pc_local" and tier == "full"
+        if repair_feedback.is_repair_command(user_message):
+            if not local:
+                yield "교정 기록과 수정안은 이 PC의 로컬 피루에서 열어 주세요."
+                return
+            safe_action_guard.take_pending(session_id)
+            try:
+                yield await repair_feedback.handle_repair_command(
+                    await asyncio.to_thread(repair_feedback.owner_key, session_id), user_message, self._resilient_text_generate,
+                )
+            except OSError:
+                yield "교정 기록 폴더에 접근하지 못했습니다."
+            return
+        owner = await asyncio.to_thread(repair_feedback.owner_key, session_id) if local else None
+        from contextlib import aclosing
+
+        stream = self._think_and_reply_stream(user_message, session_id, owner)
+        async with aclosing(repair_feedback.observe_turn(owner, user_message, stream)) as observed:
+            async for chunk in observed:
+                yield chunk
+
+    async def _think_and_reply_stream(self, user_message: str, session_id: str, repair_owner) -> AsyncGenerator[str, None]:
         # [Track 2-A] 고위험 보류 작업(카톡 발송·일정 삭제)에 대한 사용자 확인/취소 즉각 처리
         handled_confirm, confirm_reply = await safe_action_guard.handle_confirmation_if_any(session_id, user_message)
         if handled_confirm:
@@ -640,6 +681,30 @@ class PiruBrain:
             memory.append_turn(session_id, "user", user_message)
             memory.append_turn(session_id, "model", "확인 게이트 처리가 완료되었습니다.")
             return
+
+        from core.workflows.calendar_title_flow import handle_title_request, needs_bulk_delete_review
+
+        if needs_bulk_delete_review(user_message):
+            yield "여러 일정이나 제외 조건이 있는 삭제 요청입니다. 삭제할 목록과 남길 일정을 먼저 확인해야 합니다. 이 요청은 전체를 보류했습니다."
+            return
+
+        title_reply = await handle_title_request(session_id, user_message)
+        if title_reply is not None:
+            yield title_reply
+            if not safe_action_guard.has_pending(session_id):
+                memory.append_turn(session_id, "user", user_message)
+                memory.append_turn(session_id, "model", title_reply)
+            return
+
+        if repair_owner:
+            from core.workflows.repair_feedback import correction_guard
+
+            guard_reply = await correction_guard(repair_owner, user_message)
+            if guard_reply:
+                yield guard_reply
+                memory.append_turn(session_id, "user", user_message)
+                memory.append_turn(session_id, "model", guard_reply)
+                return
 
         # [Track 2-A2] 마스터 프로필 능동 업데이트 제안에 대한 사용자 승인/거절 즉각 처리
         handled_prop, prop_reply = life_profile.handle_proposal_reply(session_id, user_message)
@@ -845,9 +910,52 @@ class PiruBrain:
             yield "\n[피루] 죄송합니다. 클라우드(Gemini/백업) 및 로컬 비상 두뇌(Ollama) 모두 연결에 실패했습니다. 네트워크 상태 또는 Ollama 실행 여부를 확인해 주십시오."
             return
 
-        # 2단계-A: 도구 호출이 없는 일반 대화
+        # 2단계-A: 도구 호출이 없는 일반 대화 (+ 거짓 완료/진행 약속 감지 시 즉시 도구 호출 강제 재시도)
+        _FAKE_CLAIM_PATTERNS = (
+            "성공적으로 등록", "등록해 두었습니다", "추가해 두었습니다", "반영해 두었습니다",
+            "즉시 반영하겠습니다", "잠시만 기다려 주십시오", "잠시만 기다려 주세요",
+            "곧바로 반영", "곧바로 등록", "깔끔하게 등록해 드리겠습니다", "일괄 등록하겠습니다",
+        )
+        def _is_unexecuted_claim(txt: str) -> bool:
+            t = (txt or "").strip()
+            return bool(t) and any(p in t for p in _FAKE_CLAIM_PATTERNS)
+
         if not first_response.function_calls:
             reply_text = first_response.text or ""
+            if _is_unexecuted_claim(reply_text) and gemini_tools and self.client and used_model:
+                print(f"[Brain Hallucination Guard] 1단계 도구 미호출 거짓 완료/약속 감지 -> 강제 도구 재호출 시도")
+                retry_contents = list(contents) + [
+                    first_response.candidates[0].content,
+                    types.Content(
+                        role="user",
+                        parts=[types.Part.from_text(
+                            text="[시스템 강제 교정] 방금 도구를 실제로 호출하지 않고 등록/반영을 완료했거나 진행하겠다고 답했습니다. "
+                                 "사용자가 명시한 동작과 같은 도구만 호출하십시오. 수정이나 삭제를 신규 등록으로 바꾸지 마십시오. "
+                                 "호출할 수 없다면 거짓 완료 문구 없이 이유만 솔직히 답하십시오."
+                        )],
+                    ),
+                ]
+                try:
+                    retry_resp = await asyncio.wait_for(
+                        loop.run_in_executor(
+                            None,
+                            lambda m=used_model: self.client.models.generate_content(
+                                model=m, contents=retry_contents, config=config
+                            ),
+                        ),
+                        timeout=12.0,
+                    )
+                    if retry_resp and retry_resp.function_calls:
+                        first_response = retry_resp
+                    elif retry_resp and retry_resp.text:
+                        reply_text = retry_resp.text
+                except Exception as retry_err:
+                    print(f"[Brain Hallucination Guard] 1단계 재시도 실패: {retry_err}")
+
+        if not first_response.function_calls:
+            reply_text = first_response.text or ""
+            if _is_unexecuted_claim(reply_text):
+                reply_text = "요청을 실행한 기록이 없습니다. 수정할 항목이나 날짜를 알려 주세요."
             full_reply = reply_text
             yield reply_text
             memory.append_turn(session_id, "user", user_message)
@@ -961,6 +1069,43 @@ class PiruBrain:
                         reason=failed_s2_reason or "2단계 모델 폴백", stage="chat_s2", resolved=True,
                     )
 
+                # 2단계 응답에서 추가 도구 호출 없이 "잠시만 기다려 주십시오 / 즉시 반영하겠습니다" 환각 시 강제 재호출
+                if not second_response.function_calls and _is_unexecuted_claim(second_response.text or "") and gemini_tools:
+                    print("[Brain Hallucination Guard] 2단계 후속 도구 미호출 약속 감지 -> 강제 도구 재호출 시도")
+                    retry2_contents = list(current_contents) + [
+                        second_response.candidates[0].content,
+                        types.Content(
+                            role="user",
+                            parts=[types.Part.from_text(
+                                text="[시스템 강제 교정] 앞서 호출한 도구에서 확인된 실제 결과만 보고하십시오. "
+                                     "같은 작업을 반복하거나, 수정이나 삭제 요청을 신규 등록으로 바꾸지 마십시오."
+                            )],
+                        ),
+                    ]
+                    try:
+                        retry2_resp = await asyncio.wait_for(
+                            loop.run_in_executor(
+                                None,
+                                lambda m=model: self.client.models.generate_content(
+                                    model=m,
+                                    contents=retry2_contents,
+                                    config=types.GenerateContentConfig(
+                                        system_instruction=self._get_augmented_system_prompt(
+                                            skill_instructions=skill_route.skill_instructions,
+                                            user_message=user_message,
+                                        ),
+                                        temperature=modes.mode_manager.temperature(0.5),
+                                        tools=gemini_tools,
+                                    ),
+                                ),
+                            ),
+                            timeout=12.0,
+                        )
+                        if retry2_resp and retry2_resp.function_calls:
+                            second_response = retry2_resp
+                    except Exception as retry2_err:
+                        print(f"[Brain Hallucination Guard] 2단계 재시도 실패: {retry2_err}")
+
                 # 2단계 응답에서 추가 도구 호출(Function Call)이 발생한 경우 즉각 연속 실행
                 if second_response.function_calls:
                     for call2 in second_response.function_calls:
@@ -970,6 +1115,9 @@ class PiruBrain:
                         if not perm2["allowed"]:
                             yield perm2["block_message"] + "\n\n"
                             tool_result2 = {"status": "blocked", "reason": perm2["reason"]}
+                        elif safe_action_guard.is_high_risk(tool_name2, tool_args2):
+                            yield safe_action_guard.stage_action(session_id, tool_name2, tool_args2)
+                            return
                         else:
                             yield f"*(도구 '{tool_name2}' 실행 중...)*\n\n"
                             tool_result2 = await registry.execute_tool(tool_name2, tool_args2)

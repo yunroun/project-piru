@@ -333,14 +333,19 @@ class ToolRegistry:
             except Exception:
                 presence = None
         ok = False
+        result = {"status": "error"}
         try:
             print(f"\n[Tool Execution] 피루가 도구를 실행합니다: '{tool_name}' (인자: {args})")
             result = await tool.execute(**args)
             ok = not (isinstance(result, dict) and str(result.get("status", "")).lower() in ("error", "failed", "fail"))
             return result
         except Exception as e:
-            return f"도구 실행 중 오류가 발생했습니다: {str(e)}"
+            result = f"도구 실행 중 오류가 발생했습니다: {str(e)}"
+            return result
         finally:
+            if not quiet:
+                from core.workflows.repair_feedback import observe_result
+                observe_result(tool_name, args, result)
             if presence is not None:
                 try:
                     presence.end(token, ok=ok)

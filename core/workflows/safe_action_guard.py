@@ -53,7 +53,7 @@ class SafeActionGuard:
             return True
         if tool_name == "file_organizer" and action == "organize":
             return True
-        if tool_name == "google_calendar" and action == "delete":
+        if tool_name == "google_calendar" and action in ("delete", "apply_title_edits"):
             return True
         # [5-8] 외부 MCP 쓰기·전송·삭제 도구, MCP 직접 호출, 플러그인 파일 삭제, 권한 정책 변경
         if tool_name == "mcp_manager" and action == "call_tool":
@@ -76,7 +76,8 @@ class SafeActionGuard:
                 pass
         return False
 
-    def stage_action(self, session_id: str, tool_name: str, tool_args: Dict[str, Any]) -> str:
+    def stage_action(self, session_id: str, tool_name: str, tool_args: Dict[str, Any], *,
+                     calendar_title_plan: bool = False) -> str:
         """고위험/덮어쓰기 도구를 즉시 실행하지 않고 보류 큐에 등록한 뒤 확인 안내문을 반환합니다."""
         action = str(tool_args.get("action", ""))
         if tool_name == "pc_controller" and action == "send_kakaotalk_message":
@@ -117,7 +118,16 @@ class SafeActionGuard:
             )
         elif tool_name == "google_calendar" and action == "delete":
             summary = tool_args.get("summary", "(일정 미지정)")
-            preview = f"구글 캘린더 일정 삭제\n- 삭제 대상 키워드: `{summary}`"
+            date = tool_args.get("event_date") or "날짜 미지정"
+            preview = f"구글 캘린더 일정 한 건 삭제\n- 제목: `{summary}`\n- 날짜: {date}"
+        elif tool_name == "google_calendar" and action == "apply_title_edits":
+            if not calendar_title_plan:
+                return "수정할 일정의 날짜나 기존 제목을 알려 주세요."
+            preview = "구글 캘린더의 기존 일정 제목만 수정합니다.\n" + "\n".join(
+                f"- {edit['when']} · {'반복 일정 전체' if edit['scope'] == 'series' else '해당 일정만'} · "
+                f"{' '.join(edit['old'].split())} → {' '.join(edit['new'].split())}"
+                for edit in tool_args["edits"]
+            )
         elif tool_name == "timer_alarm" and str(tool_args.get("mode", "")).lower() == "pomodoro":
             cur_txt = "진행 중인 뽀모도로"
             try:
@@ -199,14 +209,26 @@ class SafeActionGuard:
 
         normalized = (user_message or "").strip().lower().rstrip(".!?~")
         if normalized in CONFIRM_WORDS:
+            from core.permissions import permission_manager
             from tools.registry import registry
+            perm = permission_manager.check(session_id, pending.tool_name, pending.tool_args)
+            if not perm["allowed"]:
+                return True, perm["block_message"]
+            if pending.tool_name == "google_calendar" and pending.tool_args.get("action") == "apply_title_edits":
+                from asyncio import to_thread
 
+                tool = registry.tools.get("google_calendar")
+                if not tool:
+                    return True, "구글 캘린더 도구를 사용할 수 없습니다."
+                result = await to_thread(tool.apply_title_edits, pending.tool_args["edits"])
+                from core.workflows.repair_feedback import observe_result
+                observe_result("google_calendar", {"action": "apply_title_edits"}, result)
+                return True, result["message"]
             result = await registry.execute_tool(pending.tool_name, pending.tool_args)
-            if isinstance(result, dict):
-                msg = result.get("message") or result.get("summary") or str(result)
-            else:
-                msg = str(result)
-            return True, f"*(안전 게이트 승인 완료 → '{pending.tool_name}' 실행)*\n\n요청하신 작업을 완료했습니다.\n{msg}"
+            msg = (result.get("message") or result.get("summary") or str(result)) if isinstance(result, dict) else str(result)
+            failed = (isinstance(result, dict) and str(result.get("status", "")).lower() in ("error", "failed", "fail", "blocked")) or (isinstance(result, str) and result.startswith("도구 실행 중 오류가 발생했습니다"))
+            header = f"*(안전 게이트 승인 실행 실패 → '{pending.tool_name}')*\n\n요청하신 작업을 완료하지 못했습니다." if failed else f"*(안전 게이트 승인 완료 → '{pending.tool_name}' 실행)*\n\n요청하신 작업을 완료했습니다."
+            return True, f"{header}\n{msg}"
 
         if normalized in CANCEL_WORDS:
             return True, "보류 중이던 작업을 안전하게 취소했습니다."

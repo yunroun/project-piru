@@ -76,13 +76,30 @@ def calendar_today(now: Optional[datetime] = None) -> Dict[str, Any]:
 
 
 # ---------------- 할 일 ----------------
+_TASK_START = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)\s*(?:[~～〜–—|\-]|$|\s)")
+
+
+def _ordered_pending(todos: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    def key(todo):
+        position = todo.get("display_position")
+        if isinstance(position, int) and position >= 0:
+            return (0, position)
+        clock = _TASK_START.match(todo["task"].lstrip())
+        return (1, int(clock[1]) * 60 + int(clock[2])) if clock else (2, 0)
+
+    return sorted((t for t in todos if not t.get("completed")), key=key)
+
+
 def todos_snapshot(now: Optional[datetime] = None) -> Dict[str, Any]:
     from tools.plugins import todo_tool
 
-    now = now or datetime.now()
-    today = now.strftime("%Y-%m-%d")
-    todos = todo_tool.load_todos()
-    pending = [{"id": t["id"], "task": t["task"], "created_at": t.get("created_at", "")} for t in todos if not t.get("completed")]
+    with todo_tool.todo_transaction():
+        return _todos_snapshot(todo_tool.load_todos(), now)
+
+
+def _todos_snapshot(todos, now=None):
+    today = (now or datetime.now()).strftime("%Y-%m-%d")
+    pending = [{"id": t["id"], "task": t["task"], "created_at": t.get("created_at", "")} for t in _ordered_pending(todos)]
     done_today = [
         {"id": t["id"], "task": t["task"], "completed_at": t.get("completed_at", "")}
         for t in todos
@@ -91,7 +108,15 @@ def todos_snapshot(now: Optional[datetime] = None) -> Dict[str, Any]:
     return {"pending": pending, "done_today": done_today}
 
 
-def todo_action(action: str, todo_id: Optional[int] = None, task: str = "") -> Dict[str, Any]:
+def todo_action(action: str, todo_id: Optional[int] = None, task: str = "",
+                target_id: Optional[int] = None, after: bool = False) -> Dict[str, Any]:
+    from tools.plugins import todo_tool
+
+    with todo_tool.todo_transaction():
+        return _todo_action_locked(action, todo_id, task, target_id, after)
+
+
+def _todo_action_locked(action, todo_id, task, target_id, after):
     from tools.plugins import todo_tool
 
     todos = todo_tool.load_todos()
@@ -106,6 +131,23 @@ def todo_action(action: str, todo_id: Optional[int] = None, task: str = "") -> D
             "created_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
             "completed": False,
         })
+    elif act == "time_order":
+        for todo in todos:
+            todo.pop("display_position", None)
+    elif act == "move":
+        ordered = _ordered_pending(todos)
+        by_id = {t["id"]: t for t in ordered}
+        if todo_id not in by_id or target_id not in by_id:
+            raise KeyError("이동할 할 일이 목록에 없습니다.")
+        if todo_id != target_id:
+            source, target = by_id[todo_id], by_id[target_id]
+            ordered.remove(source)
+            ordered.insert(ordered.index(target) + int(after), source)
+            for position, todo in enumerate(ordered):
+                todo["display_position"] = position
+            for todo in todos:
+                if todo.get("completed"):
+                    todo.pop("display_position", None)
     else:
         target = next((t for t in todos if t.get("id") == todo_id), None)
         if not target:
@@ -121,7 +163,7 @@ def todo_action(action: str, todo_id: Optional[int] = None, task: str = "") -> D
         else:
             raise ValueError(f"지원하지 않는 동작: {action}")
     todo_tool.save_todos(todos)
-    return todos_snapshot()
+    return _todos_snapshot(todos)
 
 
 # ---------------- 타이머 · 뽀모도로 · 딥 워크 ----------------

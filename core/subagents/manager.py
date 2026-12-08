@@ -10,7 +10,7 @@ from typing import Dict, Optional, Type
 
 from core.event_bus import event_bus
 from core.subagents.base import BaseSubAgent, LLMCaller, SubAgentResult
-from core.subagents.workers import DeepResearchWorker, StudyCoachWorker, CodeReviewWorker
+from core.subagents.workers import DeepResearchWorker, StudyCoachWorker, CodeReviewWorker, RepairDraftWorker
 from core.subagents.gui_worker import GUIActionWorker
 from core.subagents.writer_critic import WriterCriticWorker
 
@@ -44,6 +44,7 @@ WORKER_CLASSES: Dict[str, Type[BaseSubAgent]] = {
     "DeepResearchWorker": DeepResearchWorker,
     "CodeReviewWorker": CodeReviewWorker,
     "StudyCoachWorker": StudyCoachWorker,
+    "RepairDraftWorker": RepairDraftWorker,
     "GUIActionWorker": GUIActionWorker,
 }
 
@@ -75,18 +76,20 @@ class SubAgentManager:
         session_id: str,
         llm_call: LLMCaller,
         notify_event_bus: bool = False,
+        publish_start: bool = True,
     ) -> SubAgentResult:
         """워커를 즉시 생성 → 실행 → (백그라운드일 때만 이벤트 푸시) → 즉시 소멸(Teardown)합니다."""
         worker_cls = WORKER_CLASSES.get(worker_name)
         if not worker_cls:
             return SubAgentResult(worker_name, "failed", f"알 수 없는 워커: {worker_name}", 0.0)
 
-        await event_bus.publish(
-            topic="subagent.started",
-            source=worker_name,
-            payload={"task": task[:200]},
-            session_id=session_id,
-        )
+        if publish_start:
+            await event_bus.publish(
+                topic="subagent.started",
+                source=worker_name,
+                payload={"task": task[:200]},
+                session_id=session_id,
+            )
 
         worker = worker_cls()
         try:

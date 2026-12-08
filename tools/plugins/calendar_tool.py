@@ -3,11 +3,11 @@ tools/plugins/calendar_tool.py
 피루(Piru) 전담 구글 캘린더(Google Calendar) 및 DesktopCal 동기화 연동 플러그인입니다.
 - 일정 조회(list): 오늘, 내일, 이번 주, 특정 날짜의 일정 브리핑
 - 일정 등록(add): 날짜, 시간, 제목, 메모를 받아 구글 캘린더에 일정 생성
-- 일정 삭제(delete): 특정 일정 제목 키워드로 검색하여 구글 캘린더에서 즉시 삭제/취소
+- 일정 삭제(delete): 정확한 제목과 날짜로 한 건을 찾아 삭제하고 결과 확인
 - DesktopCal 연동: 구글 캘린더에 등록/삭제된 내역이 윈도우 바탕화면 DesktopCal에 실시간 자동 반영
 """
 
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -34,8 +34,10 @@ class GoogleCalendarTool(BaseTool):
         return (
             "구글 캘린더 및 바탕화면 달력(Calendar Task / DesktopCal / xdiarys)을 지능적으로 연동하여 일정을 조회, 등록, 삭제, 동기화하는 도구입니다.\n"
             "- '오늘 일정 브리핑해줘', '내일 일정 뭐 있어?': action='list', time_range='today'/'tomorrow'/'week'\n"
-            "- '내일 오후 3시에 00 일정 등록해줘': action='add', summary='일정제목', start_time='2026-11-08T15:00:00'\n"
-            "- '00 일정 취소해줘', '00 일정 지워줘': action='delete', summary='일정제목'\n"
+            "- '내일 오후 3시에 00 일정 등록해줘': action='add', summary='일정제목', start_time='2026-11-08T15:00:00', recurrence='none'|'daily'|'weekdays'|'weekly'\n"
+            "- '여러 개 일정을 시간대별로 한꺼번에 구글 캘린더에 등록해줘': action='add_batch', events=[{'summary':'...', 'start_time':'...', 'end_time':'...', 'recurrence':'daily'}, ...]\n"
+            "- add와 add_batch는 신규 일정 전용입니다. 기존 일정 제목 수정의 대체 수단으로 사용하지 마십시오.\n"
+            "- '00 일정 한 건 취소해줘': action='delete', summary='정확한 일정제목', event_date='YYYY-MM-DD' (반복 일정 한 회차에는 날짜 필수)\n"
             "- '바탕화면 달력 일정 구글 캘린더로 올려줘/동기화해줘': action='sync_desktopcal_to_google'"
         )
 
@@ -46,8 +48,8 @@ class GoogleCalendarTool(BaseTool):
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["list", "add", "delete", "sync_desktopcal_to_google"],
-                    "description": "수행할 작업: 'list'(일정 조회/브리핑), 'add'(일정 등록), 'delete'(일정 취소/삭제), 'sync_desktopcal_to_google'(DesktopCal 일정을 시간을 맞춰 구글 캘린더로 일괄 업로드)"
+                    "enum": ["list", "add", "add_batch", "delete", "sync_desktopcal_to_google"],
+                    "description": "수행할 작업: 'list'(일정 조회/브리핑), 'add'(단건 등록), 'add_batch'(여러 일정/루틴을 한 번에 일괄 등록), 'delete'(일정 취소/삭제), 'sync_desktopcal_to_google'(DesktopCal 일정을 구글 캘린더로 일괄 업로드)"
                 },
                 "time_range": {
                     "type": "string",
@@ -56,7 +58,11 @@ class GoogleCalendarTool(BaseTool):
                 },
                 "summary": {
                     "type": "string",
-                    "description": "일정 제목 (add 등록 시 또는 delete 삭제할 일정 키워드)"
+                    "description": "일정 제목 (add 등록 시 또는 delete 삭제할 일정의 정확한 제목)"
+                },
+                "event_date": {
+                    "type": "string",
+                    "description": "delete 대상 일자의 한국 표준시 날짜. YYYY-MM-DD 형식. 반복 일정 한 회차에는 필수."
                 },
                 "start_time": {
                     "type": "string",
@@ -73,6 +79,26 @@ class GoogleCalendarTool(BaseTool):
                 "description_text": {
                     "type": "string",
                     "description": "일정에 추가할 상세 메모나 장소"
+                },
+                "recurrence": {
+                    "type": "string",
+                    "enum": ["none", "daily", "weekdays", "weekly"],
+                    "description": "반복 주기 ('daily'=매일 반복, 'weekdays'=평일 반복, 'weekly'=매주 반복, 기본값 'none')"
+                },
+                "events": {
+                    "type": "array",
+                    "description": "add_batch 액션 시 한꺼번에 등록할 일정 객체 목록 (각 항목: summary, start_time, end_time/duration_minutes, recurrence)",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "summary": {"type": "string"},
+                            "start_time": {"type": "string"},
+                            "end_time": {"type": "string"},
+                            "duration_minutes": {"type": "integer"},
+                            "recurrence": {"type": "string"},
+                            "description_text": {"type": "string"}
+                        }
+                    }
                 }
             },
             "required": ["action"]
@@ -293,8 +319,235 @@ class GoogleCalendarTool(BaseTool):
         except Exception:
             pass
 
+    @staticmethod
+    def _editable_title(event):
+        return (
+            event.get("status") == "confirmed"
+            and event.get("organizer", {}).get("self") is True
+            and not event.get("attendees")
+            and not event.get("locked")
+            and event.get("eventType", "default") == "default"
+            and bool(event.get("id") and event.get("etag"))
+        )
+
+    @staticmethod
+    def _title_edit_fields(event):
+        return tuple(event.get(key) for key in ("start", "end", "recurrence", "description", "location", "reminders"))
+
+    def plan_title_edits(self, start_day, end_day, summary, new_title, scope):
+        from core.workflows.calendar_title_flow import KST, strip_clock_prefix
+
+        if new_title is not None:
+            new_title = new_title.strip()
+            if not new_title:
+                return [], "새 제목을 입력해 주세요."
+        service, _ = self._get_calendar_service()
+        if not service:
+            return [], "구글 캘린더에 연결하지 못해 수정할 일정을 확인하지 못했습니다."
+        try:
+            events = service.events()
+            params = {
+                "calendarId": "primary", "singleEvents": True, "maxResults": 250,
+                "timeMin": datetime.combine(start_day, time.min, KST).isoformat(),
+                "timeMax": datetime.combine(end_day, time.min, KST).isoformat(),
+            }
+            found = []
+            while True:
+                page = events.list(**params).execute()
+                found.extend(event for event in page.get("items", []) if event.get("status") != "cancelled")
+                if not page.get("nextPageToken"):
+                    break
+                params["pageToken"] = page["nextPageToken"]
+            # Calendar lists events that overlap the window. Use the local start date instead.
+            def local_day(event):
+                start = event.get("start", {})
+                if "dateTime" in start:
+                    return datetime.fromisoformat(start["dateTime"].replace("Z", "+00:00")).astimezone(KST).date()
+                if start.get("date"):
+                    return datetime.fromisoformat(start["date"]).date()
+                return None
+
+            selected = [
+                e for e in found if (day := local_day(e)) and start_day <= day < end_day
+                and (not summary or e.get("summary", "").strip() == summary.strip())
+            ]
+            if new_title is not None and len(selected) > 1:
+                series_ids = {e.get("recurringEventId") for e in selected}
+                if not (scope == "series" and None not in series_ids and len(series_ids) == 1):
+                    return [], "제목이 같은 일정이 여러 개입니다. 어느 날짜의 일정인지 지정해 주세요."
+            candidate = {}
+            for e in selected:
+                old = e.get("summary", "")
+                new = new_title if new_title is not None else strip_clock_prefix(old)
+                if old != new:
+                    candidate[e["id"]] = new
+            if not candidate:
+                msg = "지정한 기간에 일치하는 일정을 찾지 못했습니다." if summary and not selected else "지정한 범위에서 바꿀 제목이 없습니다."
+                return [], msg
+            if not scope and any(e.get("recurringEventId") for e in selected if e["id"] in candidate):
+                return [], "반복 일정이 포함되어 있습니다. ‘이번 회차만’ 또는 ‘반복 일정 전체’를 요청에 함께 적어 주세요."
+            # If removing the prefix would create an apparent duplicate, ask about that separately.
+            def event_start(event):
+                start = event.get("start", {})
+                value = start.get("dateTime")
+                return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(KST) if value else start.get("date")
+
+            occupied = {}
+            for e in found:
+                eid = e["id"]
+                title = candidate.get(eid, e.get("summary", ""))
+                key = (event_start(e), " ".join(title.split()).casefold())
+                if key in occupied and (eid in candidate or occupied[key] in candidate):
+                    return [], "제목을 바꾸면 같은 시간에 같은 이름의 일정이 겹칩니다. 수정할 일정을 하나로 좁혀 주세요."
+                occupied[key] = eid
+
+            plan = {}
+            for instance in selected:
+                if instance["id"] not in candidate:
+                    continue
+                target = instance
+                series_id = instance.get("recurringEventId") if scope == "series" else None
+                if series_id:
+                    if series_id in plan:
+                        continue
+                    target = events.get(calendarId="primary", eventId=series_id).execute()
+                old = target.get("summary", "")
+                new = new_title if new_title is not None else strip_clock_prefix(old)
+                if new == old:
+                    continue
+                if not self._editable_title(target) or not self._editable_title(instance):
+                    return [], "초대된 일정이나 편집이 제한된 일정이 포함되어 있습니다. 본인 일정만 지정해 주세요."
+                plan[target["id"]] = {
+                    "event_id": target["id"], "etag": target["etag"], "old": old, "new": new,
+                    "when": (target["start"].get("dateTime") or target["start"].get("date") or "")[:16],
+                    "scope": "series" if series_id else "occurrence",
+                }
+            if len(plan) > 25:
+                return [], "한 번에 25개까지 제목을 바꿀 수 있습니다. 날짜 범위를 줄여 주세요."
+            return list(plan.values()), "지정한 범위에서 바꿀 제목이 없습니다."
+        except Exception:
+            return [], "구글 캘린더에서 수정할 일정을 확인하지 못했습니다."
+
+    def apply_title_edits(self, edits):
+        """Apply only an approved plan, and read each event back before reporting success."""
+        if not edits or len(edits) > 25:
+            return {"status": "error", "message": "수정할 일정이 없거나 범위가 너무 큽니다."}
+        service, _ = self._get_calendar_service()
+        if not service:
+            return {"status": "error", "message": "구글 캘린더에 연결하지 못했습니다."}
+        events = service.events()
+        before = {}
+        try:
+            for edit in edits:
+                eid = edit["event_id"]
+                current = events.get(calendarId="primary", eventId=eid).execute()
+                if (eid in before or not self._editable_title(current) or current["id"] != eid
+                        or current["etag"] != edit["etag"] or current.get("summary", "") != edit["old"]):
+                    return {"status": "error", "message": "확인 이후 일정이 바뀌었습니다. 다시 조회해 주세요."}
+                before[eid] = current
+        except Exception:
+            return {"status": "error", "message": "수정 전에 일정의 현재 상태를 확인하지 못했습니다."}
+
+        verified = 0
+        attempted = 0
+        try:
+            for edit in edits:
+                eid = edit["event_id"]
+                req = events.patch(calendarId="primary", eventId=eid, body={"summary": edit["new"]}, sendUpdates="none")
+                req.headers["If-Match"] = edit["etag"]
+                attempted += 1
+                req.execute()
+                current = events.get(calendarId="primary", eventId=eid).execute()
+                if (current.get("id") != eid or current.get("summary") != edit["new"]
+                        or self._title_edit_fields(current) != self._title_edit_fields(before[eid])):
+                    break
+                verified += 1
+        except Exception:
+            pass
+        if attempted:
+            self._notify_hud_updated()
+        if verified != len(edits):
+            unverified = len(edits) - verified
+            return {"status": "error", "message": f"제목 수정 확인 {verified}건, 미확인 {unverified}건입니다. 캘린더에서 다시 조회해 주세요."}
+        return {"status": "success", "message": f"기존 일정 제목 {verified}건을 수정하고 확인했습니다. 일정 시간·반복·알림은 유지했습니다."}
+
+    def _delete_one(self, service, kwargs):
+        target_keyword = kwargs.get("summary", "").strip()
+        if not target_keyword:
+            return {"status": "error", "message": "취소/삭제할 일정의 제목이나 키워드를 지정해 주십시오."}
+
+        try:
+            from core.workflows.calendar_title_flow import KST
+            from googleapiclient.errors import HttpError
+
+            event_date = str(kwargs.get("event_date") or "").strip()
+            day = datetime.strptime(event_date, "%Y-%m-%d").date() if event_date else None
+            local_now = datetime.now(KST)
+            first = datetime.combine(day, time.min, KST) if day else local_now
+            last = first + timedelta(days=1 if day else 60)
+            api = service.events()
+            params = {"calendarId": "primary", "timeMin": first.isoformat(), "timeMax": last.isoformat(),
+                      "q": target_keyword, "singleEvents": True}
+            matches = []
+            while True:
+                page = api.list(**params).execute()
+                for ev in page.get("items", []):
+                    if ev.get("summary", "").strip().casefold() != target_keyword.casefold() or ev.get("status") == "cancelled":
+                        continue
+                    start = ev.get("start", {})
+                    stamp = start.get("dateTime")
+                    local_start = datetime.fromisoformat(stamp.replace("Z", "+00:00")).astimezone(KST) if stamp else None
+                    if day and (local_start.date().isoformat() if local_start else start.get("date")) != day.isoformat():
+                        continue
+                    matches.append(ev)
+                if not page.get("nextPageToken") or len(matches) > 1:
+                    break
+                params["pageToken"] = page["nextPageToken"]
+            if not matches:
+                return {"status": "error", "message": "정확히 일치하는 일정이 없습니다. 제목과 날짜를 확인해 주세요."}
+            if len(matches) != 1 or (matches[0].get("recurringEventId") and not day):
+                return {"status": "error", "message": "동일한 일정이 여러 개이거나 반복 일정입니다. 삭제할 한 회차의 날짜를 지정해 주세요."}
+            target_event = matches[0]
+            ev_id, ev_title = target_event["id"], target_event["summary"]
+            if not target_event.get("etag"):
+                return {"status": "error", "message": "일정이 바뀌었는지 확인할 수 없습니다. 다시 조회해 주세요."}
+            start = target_event["start"]
+            stamp = start.get("dateTime")
+            start_time = (datetime.fromisoformat(stamp.replace("Z", "+00:00")).astimezone(KST).strftime("%Y-%m-%d %H:%M")
+                          if stamp else start["date"])
+            req = api.delete(calendarId="primary", eventId=ev_id)
+            req.headers["If-Match"] = target_event["etag"]
+            req.execute()
+            self._notify_hud_updated()
+            try:
+                if api.get(calendarId="primary", eventId=ev_id).execute().get("status") != "cancelled":
+                    return {"status": "error", "message": "삭제 요청 후 일정이 제거됐는지 확인하지 못했습니다."}
+            except HttpError as error:
+                if error.resp.status not in (404, 410):
+                    return {"status": "error", "message": "삭제 요청 후 일정이 제거됐는지 확인하지 못했습니다."}
+
+            return {
+                "status": "success",
+                "message": (
+                    f"구글 캘린더에서 '{ev_title}' 일정을 성공적으로 취소/삭제했습니다.\n"
+                        f"• 삭제된 일정 일시: {start_time}\n"
+                        f"• 바탕화면 달력에 동기화 신호를 보냈습니다."
+                )
+            }
+
+        except ValueError:
+            return {"status": "error", "message": "일정의 날짜를 확인할 수 없습니다. YYYY-MM-DD 형식으로 알려 주세요."}
+        except Exception:
+            return {"status": "error", "message": "구글 캘린더에서 일정 삭제 결과를 확인하지 못했습니다."}
+
+
     async def execute(self, action: str, **kwargs) -> Dict[str, Any]:
-        service, status = self._get_calendar_service()
+        from asyncio import to_thread
+
+        if action == "delete":
+            service, status = await to_thread(self._get_calendar_service)
+        else:
+            service, status = self._get_calendar_service()
 
         if status == "CREDENTIALS_MISSING":
             return {
@@ -484,16 +737,25 @@ class GoogleCalendarTool(BaseTool):
                     'timeZone': 'Asia/Seoul',
                 },
             }
+            rec = str(kwargs.get("recurrence") or "none").strip().lower()
+            rrule_map = {
+                "daily": ["RRULE:FREQ=DAILY"],
+                "weekdays": ["RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR"],
+                "weekly": ["RRULE:FREQ=WEEKLY"],
+            }
+            if rec in rrule_map:
+                event_body["recurrence"] = rrule_map[rec]
 
             try:
                 created_event = service.events().insert(calendarId='primary', body=event_body).execute()
                 self._notify_hud_updated()
                 start_fmt = start_dt.strftime("%m월 %d일 %H:%M")
                 end_fmt = end_dt.strftime("%H:%M")
+                rec_label = {"daily": " (매일 반복)", "weekdays": " (평일 반복)", "weekly": " (매주 반복)"}.get(rec, "")
                 return {
                     "status": "success",
                     "message": (
-                        f"구글 캘린더에 '{summary}' 일정을 성공적으로 등록했습니다!\n"
+                        f"구글 캘린더에 '{summary}' 일정을 성공적으로 등록했습니다{rec_label}!\n"
                         f"• 일시: {start_fmt} ~ {end_fmt}\n"
                         f"• 바탕화면 스마트 캘린더 HUD에도 실시간 동기화되어 즉시 반영됩니다."
                     ),
@@ -503,49 +765,61 @@ class GoogleCalendarTool(BaseTool):
             except Exception as e:
                 return {"status": "error", "message": f"구글 캘린더 일정 등록 중 오류: {e}"}
 
+        # 2-B. 여러 일정 일괄 등록 (add_batch)
+        elif action == "add_batch":
+            items = kwargs.get("events") or []
+            if not isinstance(items, list) or not items:
+                return {"status": "error", "message": "일괄 등록할 일정 목록(events)이 비어 있습니다."}
+            default_rec = str(kwargs.get("recurrence") or "none").strip().lower()
+            rrule_map = {
+                "daily": ["RRULE:FREQ=DAILY"],
+                "weekdays": ["RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR"],
+                "weekly": ["RRULE:FREQ=WEEKLY"],
+            }
+            created_list = []
+            failed_list = []
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                s_title = str(item.get("summary") or "").strip()
+                if not s_title:
+                    continue
+                st_str = str(item.get("start_time") or "").strip()
+                en_str = str(item.get("end_time") or "").strip()
+                dur = int(item.get("duration_minutes") or 60)
+                rec = str(item.get("recurrence") or default_rec).strip().lower()
+                try:
+                    s_dt = datetime.fromisoformat(st_str.replace("Z", "")) if st_str else (now + timedelta(hours=1))
+                except Exception:
+                    s_dt = now + timedelta(hours=1)
+                try:
+                    e_dt = datetime.fromisoformat(en_str.replace("Z", "")) if en_str else (s_dt + timedelta(minutes=dur))
+                except Exception:
+                    e_dt = s_dt + timedelta(minutes=dur)
+                body = {
+                    "summary": s_title,
+                    "description": str(item.get("description_text") or "피루(Piru) 일괄 등록 일정"),
+                    "start": {"dateTime": s_dt.strftime("%Y-%m-%dT%H:%M:%S"), "timeZone": "Asia/Seoul"},
+                    "end": {"dateTime": e_dt.strftime("%Y-%m-%dT%H:%M:%S"), "timeZone": "Asia/Seoul"},
+                }
+                if rec in rrule_map:
+                    body["recurrence"] = rrule_map[rec]
+                try:
+                    service.events().insert(calendarId="primary", body=body).execute()
+                    created_list.append(f"{s_dt.strftime('%m/%d %H:%M')}~{e_dt.strftime('%H:%M')} {s_title}")
+                except Exception as e:
+                    failed_list.append(f"{s_title}({e})")
+            if created_list:
+                self._notify_hud_updated()
+                msg = f"구글 캘린더에 총 {len(created_list)}건의 일정을 등록했습니다:\n" + "\n".join(f"• {c}" for c in created_list)
+                if failed_list:
+                    msg += f"\n(실패 {len(failed_list)}건: {', '.join(failed_list)})"
+                return {"status": "success", "message": msg, "created_count": len(created_list), "failed_count": len(failed_list)}
+            return {"status": "error", "message": "일정 일괄 등록에 실패했습니다: " + ", ".join(failed_list)}
+
         # 3. 일정 삭제 (delete)
         elif action == "delete":
-            target_keyword = kwargs.get("summary", "").strip()
-            if not target_keyword:
-                return {"status": "error", "message": "취소/삭제할 일정의 제목이나 키워드를 지정해 주십시오."}
-
-            try:
-                # 향후 60일간의 일정 중 일치하는 항목 탐색
-                events_result = service.events().list(
-                    calendarId='primary',
-                    timeMin=now.isoformat() + "Z",
-                    timeMax=(now + timedelta(days=60)).isoformat() + "Z",
-                    q=target_keyword,
-                    singleEvents=True
-                ).execute()
-                events = events_result.get('items', [])
-
-                if not events:
-                    return {
-                        "status": "error", 
-                        "message": f"향후 60일 이내에 '{target_keyword}'와 일치하는 일정을 찾지 못했습니다."
-                    }
-
-                # 일치하는 첫 번째 일정 삭제
-                target_event = events[0]
-                ev_id = target_event['id']
-                ev_title = target_event.get('summary', target_keyword)
-                start_time = target_event['start'].get('dateTime', target_event['start'].get('date'))
-
-                service.events().delete(calendarId='primary', eventId=ev_id).execute()
-                self._notify_hud_updated()
-
-                return {
-                    "status": "success",
-                    "message": (
-                        f"구글 캘린더에서 '{ev_title}' 일정을 성공적으로 취소/삭제했습니다.\n"
-                        f"• 삭제된 일정 일시: {start_time[:16].replace('T', ' ')}\n"
-                        f"• 바탕화면 스마트 캘린더 HUD에서도 즉시 실시간 제거됩니다."
-                    )
-                }
-
-            except Exception as e:
-                return {"status": "error", "message": f"구글 캘린더 일정 삭제 중 오류: {e}"}
+            return await to_thread(self._delete_one, service, kwargs)
 
         # 4. 바탕화면 Calendar Task -> 구글 캘린더 스마트 동기화 (sync_desktopcal_to_google)
         elif action == "sync_desktopcal_to_google":

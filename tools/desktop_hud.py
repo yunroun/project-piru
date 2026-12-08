@@ -20,7 +20,7 @@ import threading
 import ctypes
 from ctypes import wintypes
 import tkinter as tk
-from tkinter import font as tkfont, messagebox
+from tkinter import font as tkfont, messagebox, ttk
 
 # 프로젝트 루트 경로
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -87,6 +87,54 @@ def set_startup(enable: bool):
         print(f"[Startup Error] {e}")
 
 
+BOOT_SHELL_MUTEX = "Local\\PiruBootShellFullscreen"  # tools/boot_shell.py ShellPresence와 동일
+
+
+def boot_shell_fullscreen_active() -> bool:
+    """피루 전체 화면 부팅 셸이 떠 있으면 True (셸 런처가 보유한 이름 있는 뮤텍스로 판단)"""
+    if os.name != "nt":
+        return False
+    try:
+        kernel32 = ctypes.windll.kernel32
+        kernel32.OpenMutexW.restype = wintypes.HANDLE
+        handle = kernel32.OpenMutexW(0x00100000, False, BOOT_SHELL_MUTEX)  # SYNCHRONIZE
+        if handle:
+            kernel32.CloseHandle(wintypes.HANDLE(handle))
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def boot_shell_registered() -> bool:
+    """현재 계정의 로그인 셸이 피루 부팅 셸인지 (HKCU Winlogon Shell 값을 읽기만 함)"""
+    if os.name != "nt":
+        return False
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows NT\CurrentVersion\Winlogon") as key:
+            value, _ = winreg.QueryValueEx(key, "Shell")
+        return isinstance(value, str) and "boot_shell.py" in value.casefold()
+    except OSError:
+        return False
+
+
+def desktop_shell_ready() -> bool:
+    """Windows 바탕화면(explorer 셸 창)이 떠 있는지"""
+    if os.name != "nt":
+        return True
+    try:
+        return bool(ctypes.windll.user32.GetShellWindow())
+    except Exception:
+        return True
+
+
+def should_hide_for_boot_shell(registered: bool) -> bool:
+    """전체 화면 부팅 셸이 떠 있거나, 부팅 셸로 로그인한 뒤 아직 바탕화면으로 넘어가지 않았으면 숨김.
+    (로그인 직후 셸 런처가 뜨기 전 잠깐 사이에도 HUD가 먼저 보이지 않도록)"""
+    return boot_shell_fullscreen_active() or (registered and not desktop_shell_ready())
+
+
 def _get_monitor_rect_at(x, y):
     """주어진 좌표(x, y)가 속한 모니터의 작업 영역(left, top, right, bottom) 반환 (멀티 모니터 경계 보호용)"""
     try:
@@ -124,6 +172,10 @@ def _get_monitor_rect_at(x, y):
 class PiruDesktopHUD:
     def __init__(self):
         self.root = tk.Tk()
+        # 부팅 셸로 로그인 중이면 첫 화면에 그려지기 전에 바로 숨김 (셸 → 바탕화면 전환 뒤에 표시)
+        self.boot_shell_registered = boot_shell_registered()
+        self.hidden_for_shell = False  # 전체 화면 부팅 셸을 가리지 않도록 잠시 숨긴 상태
+        self._sync_boot_shell_visibility()
         self.root.title("Piru Desktop HUD")
         
         # 1. 창 기본 설정 (프레임리스, 바탕화면 투과 반투명 글래스)
@@ -184,6 +236,8 @@ class PiruDesktopHUD:
         self._render_calendar(cached_events, synced=None)
 
         # 7. 창 즉시 화면에 그리기 (듀얼 모니터 부팅 시 지연 방지)
+        #    단, 피루 전체 화면 부팅 셸이 떠 있으면 첫 그리기 전에 숨겨 셸을 가리지 않음
+        self._sync_boot_shell_visibility()
         self.root.update_idletasks()
         self.root.update()
 
@@ -220,7 +274,10 @@ class PiruDesktopHUD:
             self._render_calendar(self.events_cache, synced=not self.is_offline)
             self.refresh_events()
 
-        # 2) 피루 일정 변경 시그널 감시
+        # 2) 피루 전체 화면 부팅 셸이 떠 있는 동안은 숨고, 셸이 끝나면 다시 표시
+        self._sync_boot_shell_visibility()
+
+        # 3) 피루 일정 변경 시그널 감시
         flag_file = ROOT_DIR / "data" / "calendar_sync_signal.flag"
         if flag_file.exists():
             try:
@@ -228,10 +285,23 @@ class PiruDesktopHUD:
                 if mtime > self.last_signal_time:
                     self.last_signal_time = mtime
                     self.refresh_events()
-                    self.root.deiconify()
+                    if not self.hidden_for_shell:
+                        self.root.deiconify()
             except Exception:
                 pass
         self.root.after(1000, self._check_sync_signal_loop)
+
+    def _sync_boot_shell_visibility(self):
+        active = should_hide_for_boot_shell(getattr(self, "boot_shell_registered", False))
+        try:
+            if active and not self.hidden_for_shell:
+                self.hidden_for_shell = True
+                self.root.withdraw()
+            elif not active and self.hidden_for_shell:
+                self.hidden_for_shell = False
+                self.root.deiconify()
+        except Exception:
+            pass
 
     def _periodic_sync_loop(self):
         """오프라인일 때는 60초마다, 온라인일 때는 5분마다 백그라운드 자동 동기화"""
@@ -861,6 +931,8 @@ class PiruDesktopHUD:
         self.edit_dialog.geometry("460x520")
         self.edit_dialog.configure(bg="#0f172a")
         self.edit_dialog.attributes("-topmost", True)
+        self.edit_dialog.columnconfigure(0, weight=1)
+        self.edit_dialog.rowconfigure(1, weight=1)
 
         # 다이얼로그 화면 중앙 배치
         dlg_x = self.pos_x + (self.width - 460) // 2
@@ -869,42 +941,70 @@ class PiruDesktopHUD:
 
         # 헤더
         header = tk.Frame(self.edit_dialog, bg="#1e293b", padx=16, pady=12)
-        header.pack(fill="x")
+        header.grid(row=0, column=0, sticky="ew")
         tk.Label(header, text=f"📅 {formatted_date} 일정 관리", fg="#38bdf8", bg="#1e293b",
                  font=("Malgun Gothic", 12, "bold")).pack(side="left")
 
         # 1. 기존 일정 목록 영역
         list_container = tk.LabelFrame(self.edit_dialog, text=" 등록된 일정 목록 ", fg="#94a3b8", bg="#0f172a",
                                        font=("Malgun Gothic", 9, "bold"), padx=10, pady=8)
-        list_container.pack(fill="both", expand=True, padx=14, pady=10)
+        list_container.grid(row=1, column=0, sticky="nsew", padx=14, pady=10)
+        list_container.rowconfigure(0, weight=1)
+        list_container.columnconfigure(0, weight=1)
 
-        events_scroll = tk.Frame(list_container, bg="#0f172a")
-        events_scroll.pack(fill="both", expand=True)
+        canvas = tk.Canvas(list_container, bg="#0f172a", highlightthickness=0, width=1, height=1)
+        canvas.grid(row=0, column=0, sticky="nsew")
+        scrollbar = ttk.Scrollbar(list_container, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=scrollbar.set)
+        events_scroll = tk.Frame(canvas, bg="#0f172a")
+        events_window = canvas.create_window(0, 0, window=events_scroll, anchor="nw")
+        event_labels = []
+
+        def on_list_resize(event):
+            canvas.itemconfigure(events_window, width=event.width)
+            for label, button in event_labels:
+                label.configure(wraplength=max(100, event.width - button.winfo_reqwidth() - 22))
+
+        def scroll_events(event):
+            if event.delta:
+                steps = max(1, abs(event.delta) // 120)
+                canvas.yview_scroll(-steps if event.delta > 0 else steps, "units")
+            return "break"
+
+        events_scroll.bind("<Configure>", lambda _event: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", on_list_resize)
+        for widget in (canvas, scrollbar, events_scroll):
+            widget.bind("<MouseWheel>", scroll_events)
 
         day_events = self.events_cache.get(date_str, [])
         if not day_events:
             tk.Label(events_scroll, text="등록된 일정이 없습니다.", fg="#64748b", bg="#0f172a",
                      font=("Malgun Gothic", 9)).pack(pady=20)
         else:
+            scrollbar.grid(row=0, column=1, sticky="ns")
             for ev in day_events:
                 row = tk.Frame(events_scroll, bg="#1e293b", padx=8, pady=6)
                 row.pack(fill="x", pady=3)
 
                 t_str = f"[{ev['time']}] " if ev['time'] != "종일" else "[종일] "
                 lbl_text = f"{t_str}{ev['summary']}"
-                tk.Label(row, text=lbl_text, fg="#f8fafc", bg="#1e293b", font=("Malgun Gothic", 9),
-                         anchor="w").pack(side="left", fill="x", expand=True)
+                label = tk.Label(row, text=lbl_text, fg="#f8fafc", bg="#1e293b", font=("Malgun Gothic", 9),
+                                 anchor="w", justify="left")
 
                 ev_id = ev.get("id")
                 btn_del = tk.Button(row, text="삭제", bg="#dc2626", fg="#ffffff", relief="flat", padx=6, pady=1,
                                     cursor="hand2", font=("Malgun Gothic", 8, "bold"),
                                     command=lambda eid=ev_id, title=ev['summary']: self._delete_event(eid, title, date_str))
                 btn_del.pack(side="right")
+                label.pack(side="left", fill="x", expand=True)
+                event_labels.append((label, btn_del))
+                for widget in (row, label, btn_del):
+                    widget.bind("<MouseWheel>", scroll_events)
 
         # 2. 새 일정 추가 입력 영역
         add_container = tk.LabelFrame(self.edit_dialog, text=" 새 일정 추가 ", fg="#38bdf8", bg="#0f172a",
                                       font=("Malgun Gothic", 9, "bold"), padx=10, pady=8)
-        add_container.pack(fill="x", padx=14, pady=(0, 10))
+        add_container.grid(row=2, column=0, sticky="ew", padx=14, pady=(0, 10))
 
         # 시간 입력
         row_time = tk.Frame(add_container, bg="#0f172a")
@@ -930,7 +1030,7 @@ class PiruDesktopHUD:
 
         # 버튼 바
         btn_bar = tk.Frame(self.edit_dialog, bg="#0f172a", padx=14, pady=8)
-        btn_bar.pack(fill="x")
+        btn_bar.grid(row=3, column=0, sticky="ew")
 
         def on_add_click():
             title = entry_title.get().strip()
@@ -949,6 +1049,10 @@ class PiruDesktopHUD:
                                padx=12, pady=6, cursor="hand2", font=("Malgun Gothic", 9),
                                command=self.edit_dialog.destroy)
         btn_cancel.pack(side="right", padx=6)
+
+        self.edit_dialog.update_idletasks()
+        fixed_height = header.winfo_reqheight() + add_container.winfo_reqheight() + btn_bar.winfo_reqheight()
+        self.edit_dialog.minsize(400, fixed_height + 95)
 
     def _parse_hud_time(self, time_str: str):
         """'14:30', '14시', '14시 30분', '1430', '9' 등 다양한 시간 입력을 HH:MM으로 정규화"""
