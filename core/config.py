@@ -10,8 +10,11 @@ from dotenv import load_dotenv
 # 프로젝트 루트 디렉터리 경로 (.env 파일 위치)
 BASE_DIR = Path(__file__).resolve().parent.parent
 
-# .env 파일 로드
-load_dotenv(BASE_DIR / ".env")
+# .env 파일 로드 — .env가 항상 우선합니다.
+# 제어 센터·부팅 셸처럼 오래 떠 있는 부모 프로세스가 허브를 다시 띄우면, 부모가 예전에 읽은 .env 값
+# (예: 토큰을 넣기 전의 빈 PIRU_ACCESS_TOKEN)이 환경 변수로 상속됩니다. override=False면 그 낡은 값이
+# 새 .env를 가려 토큰을 넣어도 127.0.0.1에만 바인딩되는 문제가 생기므로 override=True로 다시 읽습니다.
+load_dotenv(BASE_DIR / ".env", override=True)
 
 class Settings:
     # 비서 및 사용자 기본 정보 (개인정보 보호를 위해 실제 이름/호칭은 .env에서만 설정)

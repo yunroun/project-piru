@@ -27,6 +27,7 @@ from core.boot_shell_ui import _require_local, create_boot_shell_router
 from core.sleep_overlay_ui import create_sleep_overlay_router
 from core.sleep_watcher import is_sleep_voice_command, sleep_watcher
 from core.workflows.safe_action_guard import SafeActionGuard
+from core.hub_auth import HubAuthMiddleware, MIN_TOKEN_LENGTH, effective_bind_host, evaluate_access, is_local_peer, lower_headers
 
 app = FastAPI(
     title="Project Piru Central Hub",
@@ -37,9 +38,15 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1|100\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+)(:\d+)?$",
-    allow_credentials=True,
+    allow_credentials=False,  # 쿠키 인증을 쓰지 않음 (Bearer 헤더·?token= 쿼리만 사용)
     allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type"],
+)
+# 네트워크 경계: 모든 HTTP·WebSocket에 기본 적용 (마지막에 추가한 미들웨어가 가장 바깥에서 먼저 실행됨)
+app.add_middleware(
+    HubAuthMiddleware,
+    token_getter=lambda: settings.PIRU_ACCESS_TOKEN,
+    port_getter=lambda: settings.SERVER_PORT,
 )
 app.include_router(create_boot_shell_router(guard=SafeActionGuard()))
 app.include_router(create_sleep_overlay_router(sleep_watcher.handle_overlay_event, sleep_watcher.get_status, sleep_watcher.can_open_workspace))
@@ -47,15 +54,22 @@ app.include_router(create_sleep_overlay_router(sleep_watcher.handle_overlay_even
 brain = PiruBrain()
 
 def verify_access_token(request: Request) -> None:
-    """PIRU_ACCESS_TOKEN이 설정된 경우 Bearer 헤더 또는 ?token= 쿼리를 검증합니다."""
-    expected = settings.PIRU_ACCESS_TOKEN
-    if not expected:
-        return
-    auth_header = request.headers.get("Authorization", "")
-    bearer = auth_header[7:].strip() if auth_header.startswith("Bearer ") else ""
-    query_token = request.query_params.get("token", "").strip()
-    if bearer != expected and query_token != expected:
-        raise HTTPException(status_code=401, detail="유효한 PIRU_ACCESS_TOKEN이 필요합니다.")
+    """경로별 2차 방어: HubAuthMiddleware와 같은 규칙(core/hub_auth.py)으로 다시 검증합니다.
+    로컬(loopback + 로컬 Origin)은 토큰 없이 허용, 원격은 Bearer 헤더 또는 ?token= 쿼리가 필요합니다."""
+    decision = evaluate_access(
+        peer_host=request.client.host if request.client else "",
+        headers=lower_headers(request.headers.raw),
+        path=request.url.path,
+        query_string=request.url.query,
+        expected_token=settings.PIRU_ACCESS_TOKEN,
+        server_port=settings.SERVER_PORT,
+    )
+    if decision is not None:
+        status, reason = decision
+        raise HTTPException(
+            status_code=status, detail=reason,
+            headers={"WWW-Authenticate": "Bearer"} if status == 401 else None,
+        )
 
 
 @app.on_event("startup")
@@ -1945,7 +1959,10 @@ class PreferenceUpdateRequest(BaseModel):
     value: str
 
 @app.get("/health")
-def health_check():
+def health_check(request: Request):
+    # 공개 경로이므로 원격에는 온라인 여부만 알려 주고 기기 목록·모델명은 숨깁니다.
+    if not is_local_peer(request.client.host if request.client else "", lower_headers(request.headers.raw)):
+        return {"status": "online"}
     return {
         "status": "online",
         "bot_name": settings.BOT_NAME,
@@ -2327,14 +2344,19 @@ def update_preference(req: PreferenceUpdateRequest):
 
 @app.websocket("/ws/{device_id}")
 async def websocket_endpoint(websocket: WebSocket, device_id: str):
-    expected = settings.PIRU_ACCESS_TOKEN
-    if expected:
-        token = (websocket.query_params.get("token") or "").strip()
-        auth_h = websocket.headers.get("authorization", "")
-        bearer = auth_h[7:].strip() if auth_h.startswith("Bearer ") else ""
-        if token != expected and bearer != expected:
-            await websocket.close(code=1008, reason="Unauthorized")
-            return
+    # HubAuthMiddleware가 먼저 거르지만, 경로 단위로도 같은 규칙을 한 번 더 적용합니다.
+    decision = evaluate_access(
+        peer_host=websocket.client.host if websocket.client else "",
+        headers=lower_headers(websocket.headers.raw),
+        path=websocket.url.path,
+        query_string=websocket.url.query,
+        expected_token=settings.PIRU_ACCESS_TOKEN,
+        server_port=settings.SERVER_PORT,
+        websocket=True,
+    )
+    if decision is not None:
+        await websocket.close(code=1008, reason="Unauthorized" if decision[0] == 401 else "Forbidden")
+        return
     await manager.connect(device_id, websocket)
     from core.permissions import is_loopback_host, permission_manager, resolve_client_host
     from core.workflows.repair_feedback import is_repair_command
@@ -2466,10 +2488,18 @@ if __name__ == "__main__":
 
     import uvicorn
     no_reload = os.getenv("PIRU_NO_RELOAD", "").lower() in ("1", "true", "yes")
-    print(f"[{settings.BOT_NAME}] 중앙 허브 서버를 시작합니다. (http://{settings.SERVER_HOST}:{settings.SERVER_PORT})")
+    bind_host = effective_bind_host(settings.SERVER_HOST, settings.PIRU_ACCESS_TOKEN)
+    if bind_host != settings.SERVER_HOST.strip():
+        print(
+            f"[{settings.BOT_NAME} Security] PIRU_ACCESS_TOKEN 미설정 -> SERVER_HOST={settings.SERVER_HOST} 대신 "
+            "127.0.0.1 전용으로 바인딩합니다. (LAN·모바일 원격 접속 비활성)"
+        )
+    elif settings.PIRU_ACCESS_TOKEN and len(settings.PIRU_ACCESS_TOKEN) < MIN_TOKEN_LENGTH:
+        print(f"[{settings.BOT_NAME} Security] 경고: PIRU_ACCESS_TOKEN이 {MIN_TOKEN_LENGTH}자보다 짧습니다. 더 긴 무작위 토큰을 권장합니다.")
+    print(f"[{settings.BOT_NAME}] 중앙 허브 서버를 시작합니다. (http://{bind_host}:{settings.SERVER_PORT})")
     uvicorn.run(
         "server:app",
-        host=settings.SERVER_HOST,
+        host=bind_host,
         port=settings.SERVER_PORT,
         reload=not no_reload,
         reload_dirs=["core", "tools"],

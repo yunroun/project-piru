@@ -476,6 +476,14 @@
 - 값을 바꾸려면 `.env`의 `PIRU_GPTSOVITS_SPLIT`, `PIRU_GPTSOVITS_TOP_K`, `PIRU_GPTSOVITS_TOP_P`, `PIRU_GPTSOVITS_TEMPERATURE`를 조정합니다.
 - 긴 답변은 현재 문장을 재생하는 동안 다음 문장을 미리 합성하므로 문장 사이 공백이 짧아집니다.
 
+[휴대폰·다른 PC에서 피루 원격 접속 켜기]
+- 기본값은 이 PC 전용입니다. `.env`의 PIRU_ACCESS_TOKEN이 비어 있으면 SERVER_HOST=0.0.0.0이어도 127.0.0.1에만 열립니다.
+  1) 토큰 만들기: `python -c "import secrets; print(secrets.token_urlsafe(32))"` 결과를 `.env`의 PIRU_ACCESS_TOKEN에 넣습니다.
+  2) `.env`의 SERVER_HOST=0.0.0.0을 확인하고 허브를 다시 시작합니다.
+  3) 휴대폰에서 http://<PC LAN 또는 Tailscale 주소>:8088/mobile 을 열고 🔐 버튼에 토큰을 넣습니다.
+- 이 PC의 HUD·음성·부팅 셸·브라우저(127.0.0.1)는 토큰 없이 그대로 동작합니다.
+- 다른 웹사이트가 이 PC의 피루(127.0.0.1)에 몰래 요청하거나 WebSocket으로 접속하는 것은 차단됩니다.
+
 [로컬 음성 복제(Qwen3-TTS) 선택 사용]
 - Qwen3-TTS는 원본 Kore에 더 가까운 억양을 냅니다. 프로젝트와 분리된 전용 가상환경(약 6GB)에서 실행됩니다.
   1) 설치: `python tools/voice_clone_manager.py --setup-qwen3` (기본 경로 C:\Project\Qwen3-TTS, PIRU_QWEN3_DIR로 변경)

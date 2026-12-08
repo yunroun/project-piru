@@ -102,17 +102,53 @@ class RepairFeedbackTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_transport_rejects_remote_and_cross_origin(self):
         from fastapi.testclient import TestClient
+        from starlette.websockets import WebSocketDisconnect
         import server
 
-        for peer, origin in (("192.0.2.50", None), ("127.0.0.1", "https://example.com")):
-            headers = {"Origin": origin} if origin else {}
-            client = TestClient(server.app, base_url="http://127.0.0.1", client=(peer, 51000))
-            response = client.post("/chat", json={"message": "피루 교정 목록"}, headers=headers)
+        # 토큰 미설정 원격 접속과 다른 사이트 Origin의 로컬 접속은 허브 네트워크 경계(core/hub_auth.py)에서 연결부터 거부됩니다.
+        with (
+            patch.object(server.settings, "PIRU_ACCESS_TOKEN", ""),
+            patch.object(server.manager, "connect", wraps=server.manager.connect) as connect,
+        ):
+            for peer, origin in (("192.0.2.50", None), ("127.0.0.1", "https://example.com")):
+                with self.subTest(peer=peer, origin=origin):
+                    headers = {"Origin": origin} if origin else {}
+                    client = TestClient(server.app, base_url="http://127.0.0.1", client=(peer, 51000))
+                    self.addCleanup(client.close)
+                    response = client.post("/chat", json={"message": "피루 교정 목록"}, headers=headers)
+                    self.assertEqual(response.status_code, 403)
+                    with self.assertRaises(WebSocketDisconnect) as closed:
+                        with client.websocket_connect("/ws/fault-test", headers=headers):
+                            pass
+                    self.assertEqual(closed.exception.code, 1008)
+                    connect.assert_not_called()
+
+    async def test_authenticated_remote_cannot_run_local_repair_command(self):
+        from fastapi.testclient import TestClient
+        import server
+
+        async def unexpected_stream(*args, **kwargs):
+            yield "unexpected reply"
+
+        # 토큰으로 인증된 원격 접속도 교정 명령은 로컬 전용이라 거절합니다.
+        token = "t" * 40
+        with (
+            patch.object(server.settings, "PIRU_ACCESS_TOKEN", token),
+            patch.object(server.brain, "think_and_reply", return_value="unexpected reply") as reply,
+            patch.object(server.brain, "think_and_reply_stream", side_effect=unexpected_stream) as stream,
+        ):
+            client = TestClient(server.app, base_url="http://127.0.0.1", client=("192.0.2.50", 51000))
+            self.addCleanup(client.close)
+            response = client.post("/chat", json={"message": "피루 교정 목록"}, headers={"Authorization": f"Bearer {token}"})
             self.assertEqual(response.status_code, 403)
-            with client.websocket_connect("ws://127.0.0.1/ws/fault-test", headers=headers) as ws:
-                ws.receive_json()
+            with client.websocket_connect("/ws/fault-test", params={"token": token}) as ws:
+                self.assertEqual(ws.receive_json()["type"], "system")
                 self.assertEqual(ws.receive_json()["type"], "presence")
                 self.assertEqual(ws.receive_json()["type"], "mode")
                 ws.send_json({"message": "피루 교정 목록"})
-                self.assertIn("로컬", ws.receive_json()["chunk"])
+                rejection = ws.receive_json()
+                self.assertEqual(rejection["type"], "stream_chunk")
+                self.assertIn("로컬", rejection["chunk"])
                 self.assertEqual(ws.receive_json()["type"], "stream_end")
+            reply.assert_not_called()
+            stream.assert_not_called()
