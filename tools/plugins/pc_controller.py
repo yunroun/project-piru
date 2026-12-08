@@ -8,12 +8,15 @@ tools/plugins/pc_controller.py
 - 검색 후 1위 공식 사이트 직통 입장
 """
 
+import asyncio
 import os
 import re
 import subprocess
+import unicodedata
 import urllib.parse
 import httpx
 import ctypes
+from pathlib import PureWindowsPath
 from typing import Dict, Any, Optional
 from tools.base import BaseTool
 
@@ -31,16 +34,20 @@ COMMON_APPS = {
     "chrome": "chrome",
     "엣지": "msedge",
     "edge": "msedge",
+    "msedge": "msedge",
     "메모장": "notepad",
     "notepad": "notepad",
     "계산기": "calc",
     "calc": "calc",
     "그림판": "mspaint",
     "paint": "mspaint",
+    "mspaint": "mspaint",
     "탐색기": "explorer",
     "파일탐색기": "explorer",
+    "explorer": "explorer",
     "cmd": "cmd",
     "터미널": "wt",
+    "wt": "wt",
     "카카오톡": "kakaotalk",
     "카톡": "kakaotalk",
     "kakaotalk": "kakaotalk",
@@ -51,27 +58,77 @@ COMMON_APPS = {
     "슬랙": "slack",
     "slack": "slack",
     "스포티파이": "spotify",
-    "spotify": "spotify"
+    "spotify": "spotify",
+    "vscode": "code",
+    "code": "code",
+    "visual studio code": "code",
 }
 
-# PATH에 등록되지 않은 프로그램의 기본 윈도우 설치 경로 후보군
+# 각 후보는 설치 경로와 프로그램에 전달할 고정 인자로 구성합니다.
 APP_INSTALL_PATHS = {
-    "kakaotalk": [
-        r"C:\Program Files (x86)\Kakao\KakaoTalk\KakaoTalk.exe",
-        r"C:\Program Files\Kakao\KakaoTalk\KakaoTalk.exe",
-        os.path.expandvars(r"%LOCALAPPDATA%\Kakao\KakaoTalk\KakaoTalk.exe"),
-        os.path.expandvars(r"%APPDATA%\Kakao\KakaoTalk\KakaoTalk.exe")
-    ],
-    "discord": [
-        os.path.expandvars(r"%LOCALAPPDATA%\Discord\Update.exe --processStart Discord.exe")
-    ],
-    "notion": [
-        os.path.expandvars(r"%LOCALAPPDATA%\Programs\Notion\Notion.exe")
-    ],
-    "spotify": [
-        os.path.expandvars(r"%APPDATA%\Spotify\Spotify.exe")
-    ]
+    "notepad": ((r"%SystemRoot%\System32\notepad.exe",),),
+    "calc": ((r"%SystemRoot%\System32\calc.exe",),),
+    "mspaint": ((r"%SystemRoot%\System32\mspaint.exe",),),
+    "explorer": ((r"%SystemRoot%\explorer.exe",),),
+    "cmd": ((r"%SystemRoot%\System32\cmd.exe",),),
+    "wt": ((r"%LOCALAPPDATA%\Microsoft\WindowsApps\wt.exe",),),
+    "chrome": (
+        (r"%ProgramFiles%\Google\Chrome\Application\chrome.exe",),
+        (r"%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe",),
+        (r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe",),
+    ),
+    "msedge": (
+        (r"%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe",),
+        (r"%ProgramFiles%\Microsoft\Edge\Application\msedge.exe",),
+        (r"%LOCALAPPDATA%\Microsoft\Edge\Application\msedge.exe",),
+    ),
+    "kakaotalk": (
+        (r"%ProgramFiles(x86)%\Kakao\KakaoTalk\KakaoTalk.exe",),
+        (r"%ProgramFiles%\Kakao\KakaoTalk\KakaoTalk.exe",),
+        (r"%LOCALAPPDATA%\Kakao\KakaoTalk\KakaoTalk.exe",),
+        (r"%APPDATA%\Kakao\KakaoTalk\KakaoTalk.exe",),
+    ),
+    "discord": ((r"%LOCALAPPDATA%\Discord\Update.exe", "--processStart", "Discord.exe"),),
+    "notion": ((r"%LOCALAPPDATA%\Programs\Notion\Notion.exe",),),
+    "slack": (
+        (r"%LOCALAPPDATA%\slack\slack.exe",),
+        (r"%LOCALAPPDATA%\Programs\Slack\slack.exe",),
+    ),
+    "spotify": ((r"%APPDATA%\Spotify\Spotify.exe",),),
+    "code": (
+        (r"%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe",),
+        (r"%ProgramFiles%\Microsoft VS Code\Code.exe",),
+    ),
 }
+
+
+def _start_app(app_key: str, *arguments: str) -> None:
+    for path, *fixed_args in APP_INSTALL_PATHS[app_key]:
+        executable = os.path.expandvars(path)
+        if os.path.isabs(executable) and os.path.isfile(executable):
+            subprocess.Popen([executable, *fixed_args, *arguments], shell=False)
+            return
+
+    # .exe만 대상으로 하며, 빈 항목과 상대 경로는 실행 파일 검색에서 제외합니다.
+    for directory in os.get_exec_path():
+        if os.path.isabs(directory):
+            executable = os.path.join(directory, f"{app_key}.exe")
+            if os.path.isfile(executable):
+                subprocess.Popen([executable, *arguments], shell=False)
+                return
+    raise FileNotFoundError(f"'{app_key}' 프로그램의 실행 파일을 찾을 수 없습니다.")
+
+
+async def _open_browser(url: str, browser: str, new_window: bool) -> None:
+    if any(char.isspace() or unicodedata.category(char) == "Cc" for char in url):
+        raise ValueError("웹사이트 주소에 공백 또는 제어 문자를 사용할 수 없습니다.")
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ValueError("HTTP 또는 HTTPS 웹사이트 주소가 필요합니다.")
+    app_key = "chrome" if browser.lower() in ("chrome", "크롬") else "msedge"
+    arguments = ["--new-window", "--", url] if new_window else ["--", url]
+    await asyncio.to_thread(_start_app, app_key, *arguments)
+
 
 class PCControllerTool(BaseTool):
     @property
@@ -207,31 +264,15 @@ class PCControllerTool(BaseTool):
 
     async def execute(self, action: str, target: str, browser: str = "chrome", new_window: bool = True, **kwargs) -> Dict[str, Any]:
         clean_target = target.strip()
-        print(f"\n[PCController] 노트북 제어 명령 수행: action='{action}', target='{clean_target}'")
-
-        window_flag = "--new-window " if new_window else ""
-        browser_cmd = "chrome" if browser.lower() in ["chrome", "크롬"] else "msedge"
+        print(f"\n[PCController] 노트북 제어 명령 수행: action='{action}', target={clean_target!r}")
 
         try:
             # 1. 일반 PC 프로그램 및 서드파티 앱(카카오톡 등) 실행
             if action == "open_app":
-                app_key = COMMON_APPS.get(clean_target.lower(), clean_target.lower())
-                executed = False
-                
-                # 특수 설치 경로 후보군(카카오톡, 디스코드 등) 우선 탐색
-                if app_key in APP_INSTALL_PATHS:
-                    for path in APP_INSTALL_PATHS[app_key]:
-                        # 파일 존재 여부 점검 (인자 제외 순수 파일 경로 체크)
-                        pure_path = path.split(" --")[0].strip('"')
-                        if os.path.exists(pure_path):
-                            subprocess.Popen(f'"{path}"', shell=True)
-                            executed = True
-                            print(f"[PCController] 설치 경로 확인 및 실행 성공: {path}")
-                            break
-
-                # 기본 윈도우 start 명령어 시도
-                if not executed:
-                    subprocess.Popen(f'start {app_key}', shell=True)
+                app_key = COMMON_APPS.get(clean_target.lower().removesuffix(".exe"))
+                if app_key is None:
+                    return {"status": "error", "message": "지원되는 앱 이름을 입력해 주세요."}
+                await asyncio.to_thread(_start_app, app_key)
 
                 return {
                     "status": "success",
@@ -284,7 +325,7 @@ class PCControllerTool(BaseTool):
                     site_url = f"https://search.naver.com/search.naver?query={urllib.parse.quote(clean_target)}"
                     msg = f"1위 사이트 링크를 특정하지 못해 검색 화면({site_url})으로 이동합니다."
 
-                subprocess.Popen(f'start {browser_cmd} {window_flag}"{site_url}"', shell=True)
+                await _open_browser(site_url, browser, new_window)
                 return {"status": "success", "opened_url": site_url, "message": msg}
 
             # 3. 유튜브 공식 채널 홈 들어가기
@@ -296,7 +337,7 @@ class PCControllerTool(BaseTool):
                 else:
                     msg = f"유튜브에서 '{clean_target}'의 공식 채널 홈({channel_url})으로 바로 입장합니다."
 
-                subprocess.Popen(f'start {browser_cmd} {window_flag}"{channel_url}"', shell=True)
+                await _open_browser(channel_url, browser, new_window)
                 return {"status": "success", "channel_url": channel_url, "message": msg}
 
             # 4. 유튜브 동영상 자동 재생
@@ -309,13 +350,13 @@ class PCControllerTool(BaseTool):
                     play_url = f"https://www.youtube.com/results?search_query={urllib.parse.quote(clean_target)}"
                     msg = f"유튜브에서 '{clean_target}' 검색 화면을 엽니다."
 
-                subprocess.Popen(f'start {browser_cmd} {window_flag}"{play_url}"', shell=True)
+                await _open_browser(play_url, browser, new_window)
                 return {"status": "success", "play_url": play_url, "message": msg}
 
             # 5. 일반 웹사이트 열기
             elif action == "open_website":
-                url = clean_target if clean_target.startswith("http") else f"https://{clean_target}"
-                subprocess.Popen(f'start {browser_cmd} {window_flag}"{url}"', shell=True)
+                url = target if re.match(r"^[a-z][a-z0-9+.-]*://", target, re.I) else f"https://{target}"
+                await _open_browser(url, browser, new_window)
                 return {"status": "success", "message": f"노트북에서 '{url}' 사이트를 열었습니다."}
 
             else:
@@ -708,10 +749,6 @@ class PCControllerTool(BaseTool):
 
     async def _control_brightness(self, target: str, value: Optional[int] = None) -> Dict[str, Any]:
         """Windows WMI 명령어를 통한 노트북 화면 밝기 조절 (0~100)"""
-        import subprocess
-        import re
-        import asyncio
-
         target_bright = value
         if target_bright is None:
             digits = re.findall(r'\d+', target)
@@ -724,21 +761,94 @@ class PCControllerTool(BaseTool):
             else:
                 target_bright = 60
 
-        target_bright = max(10, min(100, target_bright))
+        target_bright = round(max(10, min(100, target_bright)))
 
-        # WMI PowerShell 명령어 비동기 실행
-        ps_cmd = f"(Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods).WmiSetBrightness(1, {target_bright})"
+        ps_cmd = f"$target = [byte]{target_bright}\n" + r"""
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$WarningPreference = 'SilentlyContinue'
+$monitors = @(Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorBrightnessMethods | Where-Object Active)
+if ($monitors.Count -eq 0) {
+    Write-Output 'UNSUPPORTED'
+    exit 2
+}
+foreach ($monitor in $monitors) {
+    $result = Invoke-CimMethod -InputObject $monitor -MethodName WmiSetBrightness `
+        -Arguments @{ Timeout = [uint32]1; Brightness = $target } -ErrorAction Stop
+    # 일부 드라이버는 정상 호출 후 반환값을 비워 둡니다.
+    $returnValue = [string]$result.ReturnValue
+    if ($returnValue -ne '' -and $returnValue -ne '0') {
+        Write-Output 'METHOD_FAILED'
+        exit 3
+    }
+}
+for ($attempt = 0; $attempt -lt 3; $attempt++) {
+    if ($attempt -gt 0) { Start-Sleep -Milliseconds 150 }
+    try {
+        $readings = @(Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorBrightness -OperationTimeoutSec 1 | Where-Object Active)
+    } catch {
+        continue
+    }
+    $panels = @{}
+    foreach ($panel in $readings) {
+        $panels[$panel.InstanceName] = $panel
+    }
+    $verified = @(foreach ($monitor in $monitors) {
+        $panel = $panels[$monitor.InstanceName]
+        if ($null -eq $panel -or $null -eq $panel.CurrentBrightness) { continue }
+        $actual = [int]$panel.CurrentBrightness
+        $supported = @($panel.Level | Where-Object { $null -ne $_ })
+        if ($supported.Count -eq 0) {
+            if ($actual -eq $target) { $actual }
+            continue
+        }
+        $closest = $supported | Sort-Object { [Math]::Abs([int]$_ - [int]$target) } | Select-Object -First 1
+        if (($actual -in $supported) -and
+            ([Math]::Abs($actual - [int]$target) -eq [Math]::Abs([int]$closest - [int]$target))) {
+            $actual
+        }
+    })
+    if ($verified.Count -eq $monitors.Count) {
+        Write-Output ('VERIFIED ' + ($verified -join ','))
+        exit 0
+    }
+}
+Write-Output 'SET_UNVERIFIED'
+exit 0
+"""
         try:
-            loop = asyncio.get_running_loop()
-            await loop.run_in_executor(
-                None,
-                lambda: subprocess.run(
-                    ["powershell", "-NoProfile", "-Command", ps_cmd],
-                    capture_output=True,
-                    timeout=3.0
-                )
+            system_root = PureWindowsPath(os.environ.get("SystemRoot", ""))
+            if not system_root.is_absolute():
+                raise ValueError("SystemRoot에 Windows 시스템 절대 경로가 필요합니다.")
+            powershell = system_root / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+            result = await asyncio.to_thread(
+                subprocess.run,
+                [str(powershell), "-NoProfile", "-NonInteractive", "-Command", ps_cmd],
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=8.0,
+                shell=False,
             )
-            return {"status": "success", "message": f"노트북 화면 밝기를 {target_bright}%로 조절했습니다."}
+            verification = result.stdout.strip()
+            # 설정 예외는 PowerShell 오류 종료로 처리하고, 경고와 읽기 실패는 구분합니다.
+            verified = re.fullmatch(r"VERIFIED ([0-9]{1,3}(?:,[0-9]{1,3})*)", verification)
+            if result.returncode == 0 and verified:
+                levels = list(dict.fromkeys(map(int, verified[1].split(","))))
+                if all(level <= 100 for level in levels):
+                    actual = ", ".join(f"{level}%" for level in levels)
+                    return {"status": "success", "message": f"노트북 화면 밝기를 {actual}로 확인했습니다."}
+            if result.returncode == 0 and verification == "SET_UNVERIFIED":
+                return {
+                    "status": "success",
+                    "message": f"노트북 화면 밝기를 {target_bright}%로 설정하는 요청이 완료됐습니다. 실제 밝기는 확인하지 못했습니다.",
+                }
+            messages = {
+                "UNSUPPORTED": "WMI 밝기 조절을 지원하는 활성 디스플레이가 없습니다. 외부 모니터나 그래픽 모드를 확인해 주세요.",
+                "METHOD_FAILED": "디스플레이가 WMI 밝기 변경을 거부했습니다.",
+            }
+            detail = messages.get(verification, f"PowerShell 밝기 조절 결과를 확인하지 못했습니다 (종료 코드 {result.returncode}).")
+            return {"status": "error", "message": detail}
         except Exception as e:
             return {"status": "error", "message": f"화면 밝기 조절 중 오류(데스크톱 모니터 등 지원 여부 확인 필요): {e}"}
 

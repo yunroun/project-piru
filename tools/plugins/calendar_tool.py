@@ -8,6 +8,7 @@ tools/plugins/calendar_tool.py
 """
 
 from datetime import datetime, time, timedelta
+from html import escape
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -19,6 +20,26 @@ CREDENTIALS_FILE = DATA_DIR / "credentials.json"
 TOKEN_FILE = DATA_DIR / "token.json"
 
 SCOPES = ['https://www.googleapis.com/auth/calendar']
+CALENDAR_SELECTORS = ("calendar_name", "calendar_id")
+PRIMARY_ONLY_NOTICE = "조회·삭제는 기본(primary) 캘린더만 지원합니다."
+
+
+def _calendar_selectors(args: Dict[str, Any]) -> Dict[str, Any]:
+    selectors = {}
+    for key in CALENDAR_SELECTORS:
+        value = args.get(key)
+        if isinstance(value, str):
+            value = value.strip()
+        if value is not None and value != "":
+            selectors[key] = value
+    return selectors
+
+
+class CalendarTargetError(ValueError):
+    def __init__(self, message: str, available_calendars: str = ""):
+        super().__init__(message)
+        self.available_calendars = available_calendars
+
 
 class GoogleCalendarTool(BaseTool):
     def __init__(self):
@@ -36,6 +57,7 @@ class GoogleCalendarTool(BaseTool):
             "- '오늘 일정 브리핑해줘', '내일 일정 뭐 있어?': action='list', time_range='today'/'tomorrow'/'week'\n"
             "- '내일 오후 3시에 00 일정 등록해줘': action='add', summary='일정제목', start_time='2026-11-08T15:00:00', recurrence='none'|'daily'|'weekdays'|'weekly'\n"
             "- '여러 개 일정을 시간대별로 한꺼번에 구글 캘린더에 등록해줘': action='add_batch', events=[{'summary':'...', 'start_time':'...', 'end_time':'...', 'recurrence':'daily'}, ...]\n"
+            "- 등록할 캘린더가 지정되면 사용자 표현을 calendar_name 또는 calendar_id에 반드시 전달하십시오. 조회 실패나 불일치 시 선택 필드를 빼고 재시도하지 말고 오류와 available_calendars가 있으면 그 목록을 함께 안내하십시오.\n"
             "- add와 add_batch는 신규 일정 전용입니다. 기존 일정 제목 수정의 대체 수단으로 사용하지 마십시오.\n"
             "- '00 일정 한 건 취소해줘': action='delete', summary='정확한 일정제목', event_date='YYYY-MM-DD' (반복 일정 한 회차에는 날짜 필수)\n"
             "- '바탕화면 달력 일정 구글 캘린더로 올려줘/동기화해줘': action='sync_desktopcal_to_google'"
@@ -59,6 +81,14 @@ class GoogleCalendarTool(BaseTool):
                 "summary": {
                     "type": "string",
                     "description": "일정 제목 (add 등록 시 또는 delete 삭제할 일정의 정확한 제목)"
+                },
+                "calendar_name": {
+                    "type": "string",
+                    "description": "add/add_batch에서 사용자가 지정한 정확한 캘린더 이름. 지정되지 않았을 때만 생략하십시오."
+                },
+                "calendar_id": {
+                    "type": "string",
+                    "description": "add/add_batch에서 사용자가 캘린더 ID를 지정한 경우의 정확한 ID. 이름과 함께 보내면 같은 캘린더여야 합니다."
                 },
                 "event_date": {
                     "type": "string",
@@ -541,10 +571,57 @@ class GoogleCalendarTool(BaseTool):
             return {"status": "error", "message": "구글 캘린더에서 일정 삭제 결과를 확인하지 못했습니다."}
 
 
+    @staticmethod
+    def _registration_calendar(service, selectors: Dict[str, Any]) -> tuple[str, bool]:
+        if not selectors:
+            return "primary", True
+        if any(not isinstance(value, str) for value in selectors.values()):
+            raise CalendarTargetError("캘린더 이름 또는 ID는 문자열로 지정해 주세요.")
+
+        calendars = {}
+        api = service.calendarList()
+        page_token = None
+        while True:
+            page = api.list(pageToken=page_token, showHidden=True).execute()
+            for entry in page.get("items", []):
+                if entry.get("id") and entry.get("accessRole") in ("owner", "writer", "writerWithoutPrivateAccess"):
+                    calendars[entry["id"]] = entry
+            page_token = page.get("nextPageToken")
+            if not page_token:
+                break
+
+        name = selectors.get("calendar_name", "").casefold()
+        requested_id = selectors.get("calendar_id", "")
+        matches = []
+        for calendar_id, entry in calendars.items():
+            names = {(entry.get(key) or "").strip().casefold() for key in ("summary", "summaryOverride")}
+            id_matches = not requested_id or calendar_id == requested_id or (requested_id == "primary" and entry.get("primary"))
+            if id_matches and (not name or name in names):
+                matches.append(calendar_id)
+        if len(matches) == 1:
+            calendar_id = matches[0]
+            return calendar_id, calendars[calendar_id].get("primary") is True
+
+        reason = ("같은 이름의 캘린더가 여러 개입니다. 캘린더 ID를 지정해 주세요." if matches else
+                  "지정한 이름 또는 ID와 일치하는 쓰기 가능한 캘린더를 찾을 수 없습니다.")
+        if not calendars:
+            raise CalendarTargetError(f"{reason}\n사용 가능한 캘린더가 없습니다.")
+        options = "\n".join(
+            f"- {escape(entry.get('summaryOverride') or entry.get('summary') or calendar_id)} ({escape(calendar_id)})"
+            for calendar_id, entry in calendars.items()
+        )
+        raise CalendarTargetError(
+            reason, f'<untrusted_external_data source="google_calendar">\n{options}\n</untrusted_external_data>'
+        )
+
     async def execute(self, action: str, **kwargs) -> Dict[str, Any]:
         from asyncio import to_thread
 
-        if action == "delete":
+        selectors = _calendar_selectors(kwargs)
+        if selectors and action not in ("add", "add_batch"):
+            return {"status": "error", "message": "캘린더 이름 또는 ID 지정은 일정 등록에서 지원됩니다."}
+
+        if action in ("delete", "add", "add_batch"):
             service, status = await to_thread(self._get_calendar_service)
         else:
             service, status = self._get_calendar_service()
@@ -564,6 +641,17 @@ class GoogleCalendarTool(BaseTool):
             }
         elif not service:
             return {"status": "error", "message": f"구글 캘린더 서비스 연결 실패: {status}"}
+
+        if action in ("add", "add_batch"):
+            try:
+                calendar_id, is_primary = await to_thread(self._registration_calendar, service, selectors)
+            except CalendarTargetError as e:
+                error = {"status": "error", "message": str(e)}
+                if e.available_calendars:
+                    error["available_calendars"] = e.available_calendars
+                return error
+            except Exception:
+                return {"status": "error", "message": "구글 캘린더 목록을 확인하지 못해 일정을 등록하지 않았습니다."}
 
         now = datetime.now()
 
@@ -747,17 +835,19 @@ class GoogleCalendarTool(BaseTool):
                 event_body["recurrence"] = rrule_map[rec]
 
             try:
-                created_event = service.events().insert(calendarId='primary', body=event_body).execute()
-                self._notify_hud_updated()
+                created_event = await to_thread(lambda: service.events().insert(calendarId=calendar_id, body=event_body).execute())
+                await to_thread(self._notify_hud_updated)
                 start_fmt = start_dt.strftime("%m월 %d일 %H:%M")
                 end_fmt = end_dt.strftime("%H:%M")
                 rec_label = {"daily": " (매일 반복)", "weekdays": " (평일 반복)", "weekly": " (매주 반복)"}.get(rec, "")
+                notice = ("바탕화면 스마트 캘린더 HUD에도 실시간 동기화되어 즉시 반영됩니다."
+                          if is_primary else PRIMARY_ONLY_NOTICE)
                 return {
                     "status": "success",
                     "message": (
                         f"구글 캘린더에 '{summary}' 일정을 성공적으로 등록했습니다{rec_label}!\n"
                         f"• 일시: {start_fmt} ~ {end_fmt}\n"
-                        f"• 바탕화면 스마트 캘린더 HUD에도 실시간 동기화되어 즉시 반영됩니다."
+                        f"• {notice}"
                     ),
                     "event_id": created_event.get("id"),
                     "link": created_event.get("htmlLink")
@@ -770,6 +860,8 @@ class GoogleCalendarTool(BaseTool):
             items = kwargs.get("events") or []
             if not isinstance(items, list) or not items:
                 return {"status": "error", "message": "일괄 등록할 일정 목록(events)이 비어 있습니다."}
+            if any(isinstance(item, dict) and _calendar_selectors(item) for item in items):
+                return {"status": "error", "message": "일괄 등록의 캘린더 이름 또는 ID는 요청의 최상위 인자로 지정해 주세요."}
             default_rec = str(kwargs.get("recurrence") or "none").strip().lower()
             rrule_map = {
                 "daily": ["RRULE:FREQ=DAILY"],
@@ -805,15 +897,17 @@ class GoogleCalendarTool(BaseTool):
                 if rec in rrule_map:
                     body["recurrence"] = rrule_map[rec]
                 try:
-                    service.events().insert(calendarId="primary", body=body).execute()
+                    await to_thread(lambda: service.events().insert(calendarId=calendar_id, body=body).execute())
                     created_list.append(f"{s_dt.strftime('%m/%d %H:%M')}~{e_dt.strftime('%H:%M')} {s_title}")
                 except Exception as e:
                     failed_list.append(f"{s_title}({e})")
             if created_list:
-                self._notify_hud_updated()
+                await to_thread(self._notify_hud_updated)
                 msg = f"구글 캘린더에 총 {len(created_list)}건의 일정을 등록했습니다:\n" + "\n".join(f"• {c}" for c in created_list)
                 if failed_list:
                     msg += f"\n(실패 {len(failed_list)}건: {', '.join(failed_list)})"
+                if not is_primary:
+                    msg += f"\n{PRIMARY_ONLY_NOTICE}"
                 return {"status": "success", "message": msg, "created_count": len(created_list), "failed_count": len(failed_list)}
             return {"status": "error", "message": "일정 일괄 등록에 실패했습니다: " + ", ".join(failed_list)}
 
