@@ -69,3 +69,63 @@ button.danger { background: #652f3b; border-color: #d77f8d; }
 @media (max-height: 750px) and (min-width: 801px) { .avatar { height: min(66vh, 520px); } h1 { margin-bottom: 1rem; } }
 @media (max-width: 800px) { #welcome { grid-template-columns: 1fr; gap: 1rem; } .avatar { height: min(46vh, 400px); min-height: 230px; } .orbit { max-width: min(75%, 370px); } .choices { margin-inline: auto; width: 100%; } }
 @media (prefers-reduced-motion: reduce) { .orbit, .particles i { animation: none; } }
+
+/* 부팅 인트로: 가운데에서 눈 감고 대기 → 눈 뜨며 인사 → 왼쪽으로 이동하며 오른쪽 메뉴 등장 (intro.js) */
+.stage { transition: transform 1.5s cubic-bezier(.45, 0, .2, 1), opacity .7s ease; }
+/* 가운데 배치·초상화 준비 전에는 숨겨, 왼쪽에 잠깐 보였다가 튀는 장면 없이 제자리에서 나타나게 함 */
+body[data-intro]:not([data-intro-ready]) .stage { opacity: 0; }
+.top, footer, .choices, .avatar-note { transition: opacity .9s ease, transform 1.2s cubic-bezier(.2, .7, .2, 1); }
+body[data-intro="sleep"] .stage, body[data-intro="waking"] .stage, body[data-intro="awake"] .stage { transform: translateX(var(--intro-shift, 0px)); }
+body[data-intro="sleep"] .choices, body[data-intro="waking"] .choices, body[data-intro="awake"] .choices { opacity: 0; transform: translateX(3.5rem); pointer-events: none; }
+body[data-intro="sleep"] .top, body[data-intro="sleep"] footer, body[data-intro="sleep"] .avatar-note,
+body[data-intro="waking"] .top, body[data-intro="waking"] footer { opacity: 0; }
+body[data-intro="revealed"] .choices { transition-delay: .45s; }
+body[data-intro="revealed"] .top, body[data-intro="revealed"] footer { transition-delay: .9s; }
+body[data-intro="sleep"] .avatar { filter: brightness(.9); transition: filter 1.6s ease; }
+.avatar { transition: filter 1.6s ease; }
+/* 잠금화면과 같은 '눈 감은' 이미지를 전체 화면에 덮어 두었다가, 눈을 뜰 때 실제 아바타로 천천히 전환 */
+#intro-sleep { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: 40; pointer-events: none; user-select: none;
+  opacity: 1; transition: opacity 1.6s cubic-bezier(.55, 0, .35, 1), visibility 0s linear 1.6s; }
+body:not([data-intro="sleep"]) #intro-sleep { opacity: 0; visibility: hidden; }
+body[data-sleep-image="missing"] #intro-sleep { display: none; }
+body[data-intro="closing"] .stage { transform: translateX(var(--intro-shift, 0px)); }
+body[data-intro="closing"] .choices { opacity: 0; transform: translateX(3.5rem); pointer-events: none; }
+body[data-overlay] { overflow-x: clip; }
+body[data-overlay] #welcome { overflow-x: clip; }
+/* Keep the centered overlay framing throughout the live scene. */
+body[data-overlay] .avatar {
+  width: min(100%, 530px);
+  height: max(65.25dvh, 36.73vw);
+  min-height: 0;
+  filter: none;
+}
+body[data-overlay] .avatar canvas {
+  inset: 0 auto 0 50%;
+  width: auto;
+  max-width: none;
+  translate: -50% 0;
+  mask-image: linear-gradient(#000 85%, transparent 99%);
+  filter: none;
+}
+body[data-overlay]:not([data-workspace]) .top { position: fixed; inset: 0 0 auto; z-index: 2; }
+body[data-overlay]:not([data-workspace]) footer { position: fixed; inset: auto 0 0; z-index: 2; pointer-events: none; }
+body[data-overlay="resume"] .stage { transition-duration: 1.5s, .18s; }
+body[data-intro="sleep"] { overflow: hidden; }
+body[data-overlay] footer > :not(#feedback) { display: none; }
+body[data-overlay="sleep"] .top, body[data-overlay="sleep"] .avatar-note { visibility: hidden; }
+body[data-overlay="resume"] .choices h1 { margin-bottom: .6rem; }
+.briefing-meta { margin: 0 0 1rem; color: var(--muted); font-size: .9rem; }
+.briefing-cards { max-height: min(42vh, 24rem); overflow: auto; }
+.briefing-card { background: var(--glass); border: 1px solid var(--line); border-radius: 10px; }
+.briefing-card .briefing-badge { margin: 0; color: var(--ice); font-size: .78rem; white-space: nowrap; }
+.briefing-card[data-tone="warn"] .briefing-badge { color: #ffc891; }
+.briefing-card small { margin-top: .15rem; overflow-wrap: anywhere; }
+.briefing-actions { display: flex; flex-wrap: wrap; gap: .55rem; margin-top: .9rem; }
+.briefing-actions #overlay-confirm { border-color: var(--ice); }
+@media (max-width: 800px) {
+  body[data-overlay]:not([data-intro="revealed"]) .stage { grid-row: 1; grid-column: 1; align-self: center; }
+  body[data-overlay]:not([data-intro="revealed"]) .choices { grid-area: 1 / 1; align-self: center; }
+  body[data-overlay][data-intro="revealed"] #welcome { padding-block: 4.5rem; }
+}
+body[data-lockscreen="true"] .orbit, body[data-lockscreen="true"] .particles i { animation: none; }
+@media (prefers-reduced-motion: reduce) { .stage, .top, footer, .choices, .avatar-note, .avatar, #intro-sleep { transition: none; } }

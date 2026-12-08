@@ -12,9 +12,10 @@ import asyncio
 import sqlite3
 import threading
 import time
+from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 KST = timezone(timedelta(hours=9))
 DEFAULT_DB_PATH = Path(__file__).resolve().parent.parent / "data" / "llm_telemetry.db"
@@ -135,11 +136,12 @@ class LLMTelemetryStore:
         self._lock = threading.Lock()
         self._init_db()
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(str(self.db_path), timeout=5.0, check_same_thread=False)
-        conn.row_factory = sqlite3.Row
-        return conn
+        with closing(sqlite3.connect(str(self.db_path), timeout=5.0, check_same_thread=False)) as conn, conn:
+            conn.row_factory = sqlite3.Row
+            yield conn
 
     def _init_db(self) -> None:
         with self._lock:
@@ -286,6 +288,23 @@ class LLMTelemetryStore:
                     conn.commit()
         except Exception:
             pass
+
+    def get_incidents_since(self, since: datetime) -> Tuple[int, int, Dict[str, Any]]:
+        """복귀 브리핑에 필요한 오류·전환 건수와 마지막 전환을 조회합니다."""
+        start = since.astimezone(KST).isoformat(timespec="seconds")
+        with self._lock:
+            with self._connect() as conn:
+                errors = conn.execute(
+                    "SELECT COUNT(*) FROM llm_calls WHERE ts >= ? AND status != 'ok'", (start,),
+                ).fetchone()[0]
+                switches = conn.execute(
+                    "SELECT COUNT(*) FROM failover_events WHERE ts >= ?", (start,),
+                ).fetchone()[0]
+                latest = conn.execute(
+                    "SELECT from_model, to_model FROM failover_events WHERE ts >= ? ORDER BY ts DESC, id DESC LIMIT 1",
+                    (start,),
+                ).fetchone()
+        return errors, switches, dict(latest) if latest else {}
 
     def get_dashboard_summary(self, days: int = 14) -> Dict[str, Any]:
         """지정 기간(최근 N일)의 토큰·비용·속도·Failover 통계를 집계해 반환합니다."""

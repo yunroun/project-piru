@@ -7,6 +7,7 @@ import tempfile
 import time
 import unittest
 from contextlib import nullcontext
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
@@ -258,7 +259,28 @@ class ShellRoutesTest(unittest.TestCase):
     def test_actual_hub_router_mount(self):
         server = importlib.import_module("server")
         hub = TestClient(server.app, base_url="http://127.0.0.1:8088", client=("127.0.0.1", 51000))
-        self.assertEqual(hub.get("/boot-shell").status_code, 200)
+        boot = hub.get("/boot-shell")
+        self.assertEqual(boot.status_code, 200)
+        self.assertIn('id="intro-sleep"', boot.text)
+        for mode, phase in [("resume", "sleep"), ("sleep", "awake")]:
+            with self.subTest(mode=mode):
+                response = hub.get(f"/sleep-overlay?mode={mode}&away=300&preview=1")
+                self.assertEqual(response.status_code, 200)
+                self.assertIn(f'data-overlay="{mode}"', response.text)
+                self.assertIn(f'data-intro="{phase}"', response.text)
+                self.assertIn('data-away="300" data-preview="1"', response.text)
+                self.assertNotIn('data-action="focus"', response.text)
+                self.assertNotIn('id="intro-sleep"', response.text)
+                self.assertIn('id="overlay-listen"', response.text)
+                for asset in ("style.css", "intro.js", "mouth.js", "speech.js", "shell.js", "sleep-overlay.js"):
+                    url = f"/boot-shell/assets/{asset}"
+                    self.assertIn(url, response.text)
+                    self.assertEqual(hub.get(url).status_code, 200)
+        for recording in ("sleep-welcome.mp3", "sleep-clear.mp3", "sleep-return.mp3"):
+            response = hub.get(f"/boot-shell/assets/{recording}")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.headers["content-type"], "audio/mpeg")
+            self.assertGreater(len(response.content), 1000)
 
         from core.skill_router import CORE_TOOLS, skill_router
         from tools.registry import registry
@@ -266,6 +288,373 @@ class ShellRoutesTest(unittest.TestCase):
         self.assertTrue(set(CORE_TOOLS).issubset(registry.tools))
         self.assertTrue(set(CORE_TOOLS).issubset(skill_router.route("지금 몇 시야?").active_tools))
         self.assertTrue(self.guard.is_high_risk("google_calendar", {"action": "delete"}))
+
+
+class SleepOverlayTest(unittest.TestCase):
+    def test_idle_sleep_waits_after_resume_even_if_the_briefing_stays_open(self):
+        from core.sleep_watcher import PiruSleepWatcher
+
+        watcher = PiruSleepWatcher()
+        watcher._overlay_mode = "resume"
+        watcher._overlay_proc = Mock(**{"poll.return_value": None})
+        watcher._last_resume_at = 1000.0
+        with patch("core.sleep_watcher.get_idle_seconds", return_value=700.0), patch(
+            "core.sleep_watcher.time.monotonic", return_value=1005.0,
+        ) as clock, patch.object(watcher, "is_enabled", return_value=True), patch.object(
+            watcher, "_refresh_timeouts_if_needed", return_value={"standby_idle_sec": 180},
+        ), patch.object(watcher, "trigger_sleep_sequence", return_value=True) as launch:
+            watcher._check_idle_sleep()
+            launch.assert_not_called()
+            clock.return_value = 1170.0
+            watcher._check_idle_sleep()
+            watcher._check_idle_sleep()
+            launch.assert_called_once_with(reason="idle_170s")
+
+    def test_briefing_uses_local_wav_when_cloud_synthesis_fails(self):
+        import asyncio
+
+        from core.sleep_overlay_ui import _synthesize_or_load_voice
+        from voice.tts import PiruTTS
+
+        text = "모델 오류가 한 건 있었습니다."
+        raw = b"RIFF0000WAVE"
+        with patch.object(PiruTTS, "_should_use_qwen3", return_value=True), patch.object(
+            PiruTTS, "synthesize_qwen3_wav", new=AsyncMock(return_value=False),
+        ), patch.object(PiruTTS, "synthesize_gemini_wav", new=AsyncMock(return_value=False)), patch(
+            "edge_tts.Communicate", side_effect=OSError("offline"),
+        ), patch("core.sleep_overlay_ui._windows_voice", return_value=raw) as local:
+            self.assertEqual(
+                asyncio.run(_synthesize_or_load_voice("briefing", narration=text)),
+                (raw, "audio/wav", "windows-local"),
+            )
+        local.assert_called_once_with(text)
+
+    def test_overlay_voice_prefers_configured_qwen3_over_stale_fallback_cache(self):
+        import asyncio
+        import tempfile
+
+        import core.sleep_overlay_ui as overlay
+        from voice.tts import PiruTTS
+
+        wav = b"RIFF" + b"\0" * 4 + b"WAVE" + b"\0" * 64
+
+        async def write_wav(text, output_path, *, timeout):
+            self.assertLessEqual(timeout, overlay.VOICE_BUDGET_SEC)
+            Path(output_path).write_bytes(wav)
+            return True
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(overlay, "VOICE_CACHE_DIR", Path(directory)):
+            # 예전에 Gemini 실패로 만들어진 Edge SunHi 캐시가 남아 있어도
+            overlay._voice_cache_path("welcome", "mp3", "edge-sunhi").write_bytes(b"\xff" * 200)
+            qwen3 = AsyncMock(side_effect=write_wav)
+            gemini = AsyncMock(return_value=False)
+            with patch.object(PiruTTS, "_should_use_qwen3", return_value=True), patch.object(
+                PiruTTS, "synthesize_qwen3_wav", new=qwen3,
+            ), patch.object(PiruTTS, "synthesize_gemini_wav", new=gemini):
+                self.assertEqual(asyncio.run(overlay._synthesize_or_load_voice("welcome")),
+                                 (wav, "audio/wav", "qwen3-live"))
+                # 두 번째부터는 Qwen3 캐시를 재생하고 다시 합성하지 않습니다.
+                self.assertEqual(asyncio.run(overlay._synthesize_or_load_voice("welcome")),
+                                 (wav, "audio/wav", "qwen3-cache"))
+            qwen3.assert_awaited_once()
+            gemini.assert_not_awaited()
+
+    def test_overlay_cached_only_voice_returns_priority_cache_without_synthesis(self):
+        import asyncio
+        import tempfile
+
+        import core.sleep_overlay_ui as overlay
+        from voice.tts import PiruTTS
+
+        wav = b"RIFF" + b"\0" * 4 + b"WAVE" + b"\0" * 64
+        with tempfile.TemporaryDirectory() as directory, patch.object(overlay, "VOICE_CACHE_DIR", Path(directory)):
+            qwen3 = AsyncMock(return_value=False)
+            with patch.object(PiruTTS, "_should_use_qwen3", return_value=True), patch.object(
+                PiruTTS, "synthesize_qwen3_wav", new=qwen3,
+            ), patch.object(PiruTTS, "synthesize_gemini_wav", new=AsyncMock(return_value=False)):
+                # 캐시가 없으면 합성하지 않고 빈 응답 → 브라우저가 내장 파일로 넘어감
+                self.assertEqual(asyncio.run(overlay._synthesize_or_load_voice("welcome", cached_only=True)),
+                                 (b"", "audio/wav", "none"))
+                overlay._voice_cache_path("welcome", "mp3", "edge-sunhi").write_bytes(b"\xff" * 200)
+                overlay._voice_cache_path("welcome", "wav", "qwen3").write_bytes(wav)
+                self.assertEqual(asyncio.run(overlay._synthesize_or_load_voice("welcome", cached_only=True)),
+                                 (wav, "audio/wav", "qwen3-cache"))
+            qwen3.assert_not_awaited()
+
+    def test_modern_standby_pc_sleeps_by_lock_and_display_off_not_hibernate(self):
+        import core.sleep_watcher as sw
+
+        with patch.object(sw, "os", SimpleNamespace(name="nt", getenv=os.getenv, environ=os.environ)), \
+                patch.object(sw, "supports_modern_standby", return_value=True), \
+                patch.object(sw, "_enter_modern_standby", return_value=True) as standby, \
+                patch.object(sw.ctypes, "WinDLL") as windll:
+            self.assertTrue(sw.enter_windows_sleep())
+        standby.assert_called_once_with()
+        windll.assert_not_called()  # SetSuspendState(→ 최대 절전) 경로를 타지 않음
+
+    def test_enter_modern_standby_locks_then_turns_display_off(self):
+        import core.sleep_watcher as sw
+
+        calls = []
+        user32 = Mock()
+        user32.LockWorkStation.side_effect = lambda: calls.append("lock") or 1
+        user32.SendMessageTimeoutW.side_effect = lambda *a: calls.append(("send",) + a[1:4]) or 1
+        with patch.object(sw.ctypes, "WinDLL", return_value=user32), patch.object(sw.time, "sleep"):
+            self.assertTrue(sw._enter_modern_standby())
+        self.assertEqual(calls[0], "lock")
+        self.assertEqual(calls[1], ("send", sw.WM_SYSCOMMAND, sw.SC_MONITORPOWER, sw.MONITOR_OFF))
+
+    def test_qwen3_wav_tail_gets_fade_and_silence_only_when_cut_loud(self):
+        import io
+        import wave
+        from array import array
+
+        from voice.tts import finish_wav_tail
+
+        def make(samples):
+            out = io.BytesIO()
+            with wave.open(out, "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(24000)
+                w.writeframes(array("h", samples).tobytes())
+            return out.getvalue()
+
+        def read(raw):
+            with wave.open(io.BytesIO(raw)) as w:
+                return array("h", w.readframes(w.getnframes()))
+
+        loud_end = make([8000 if i % 2 else -8000 for i in range(24000)])  # 1초, 끝까지 큰 소리
+        finished = finish_wav_tail(loud_end)
+        samples = read(finished)
+        self.assertEqual(len(samples), 24000 + int(24000 * 0.22))  # 0.22초 꼬리 무음
+        self.assertEqual(max(abs(s) for s in samples[-int(24000 * 0.22):]), 0)
+        self.assertLess(abs(samples[23999]), 200)  # 페이드아웃으로 마지막 샘플이 0에 가까움
+        self.assertEqual(finish_wav_tail(finished), finished)  # 다시 적용해도 그대로
+        quiet_end = make([8000] * 12000 + [0] * 12000)
+        self.assertEqual(finish_wav_tail(quiet_end), quiet_end)  # 이미 조용히 끝나면 손대지 않음
+        self.assertEqual(finish_wav_tail(b"not a wav"), b"not a wav")
+
+    def test_resume_overlay_requests_topmost_and_curtains_until_closed(self):
+        import core.sleep_watcher as sw
+
+        watcher = sw.PiruSleepWatcher()
+        posted = []
+        proc = Mock(**{"poll.return_value": None, "wait.return_value": 0})
+        with patch.object(watcher, "_post_guard", side_effect=posted.append), \
+                patch.object(sw, "_find_edge_exe", return_value=Path("msedge.exe")), \
+                patch.object(sw, "_OVERLAY_PROFILE_DIR", Mock()), \
+                patch.object(sw.subprocess, "Popen", return_value=proc), \
+                patch.object(sw.ctypes, "windll", Mock(), create=True):
+            self.assertTrue(watcher._open_overlay("resume", away_seconds=60, preview=False))
+            self.assertEqual(posted[-1], sw.GUARD_TOPMOST_AND_CURTAINS)
+            self.assertTrue(watcher._open_overlay("sleep", away_seconds=0, preview=False))
+            self.assertEqual(posted[-1], sw.GUARD_TOPMOST)  # 절전 연출은 다른 모니터를 가리지 않음
+            posted.clear()
+            self.assertTrue(watcher._open_overlay("resume", away_seconds=0, preview=True))
+            self.assertEqual(posted, [sw.GUARD_OFF])  # 미리보기는 이전 것을 닫기만 하고 보호를 켜지 않음
+            watcher.close_overlay()
+            self.assertEqual(posted[-1], sw.GUARD_OFF)
+
+    def test_overlay_voice_skips_qwen3_when_engine_not_selected(self):
+        import asyncio
+        import tempfile
+
+        import core.sleep_overlay_ui as overlay
+        from voice.tts import PiruTTS
+
+        wav = b"RIFF" + b"\0" * 4 + b"WAVE" + b"\0" * 64
+
+        async def write_wav(text, output_path, *, timeout):
+            Path(output_path).write_bytes(wav)
+            return True
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(overlay, "VOICE_CACHE_DIR", Path(directory)):
+            qwen3 = AsyncMock(side_effect=write_wav)
+            with patch.object(PiruTTS, "_should_use_qwen3", return_value=False), patch.object(
+                PiruTTS, "synthesize_qwen3_wav", new=qwen3,
+            ), patch.object(PiruTTS, "synthesize_gemini_wav", new=AsyncMock(side_effect=write_wav)):
+                self.assertEqual(asyncio.run(overlay._synthesize_or_load_voice("return")),
+                                 (wav, "audio/wav", "gemini-kore-live"))
+            qwen3.assert_not_awaited()
+
+    def test_briefing_only_counts_model_incidents_during_the_absence(self):
+        from core.llm_telemetry import LLMTelemetryStore
+        from core.sleep_overlay_ui import create_sleep_overlay_router
+
+        now = datetime.now(timezone.utc)
+        with tempfile.TemporaryDirectory() as temp:
+            telemetry = LLMTelemetryStore(Path(temp) / "telemetry.db")
+            for age, status in [(360, "error"), (60, "error"), (30, "ok")]:
+                telemetry.record_call(
+                    tier="1", provider="fixture", model="fixture", status=status,
+                    timestamp=now - timedelta(seconds=age),
+                )
+            telemetry.record_failover(
+                from_tier="1", to_tier="2", from_model="A", to_model="B", reason="fixture",
+                timestamp=now - timedelta(seconds=120),
+            )
+            app = FastAPI()
+            app.include_router(create_sleep_overlay_router())
+            client = TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 51000))
+            with patch("core.llm_telemetry.llm_telemetry", telemetry), patch(
+                "tools.registry.registry.execute_tool",
+                new=AsyncMock(return_value={"pending_tasks": [{"task": "화면 전용 제목"}]}),
+            ), patch("core.tts_gpu_guard.tts_gpu_guard.get_status", return_value={}):
+                briefing = client.get("/sleep-overlay/briefing?away=300").json()
+        self.assertIn("모델 전환은 1건, 오류는 1건", briefing["narration"])
+        self.assertIn("완료하지 않은 할 일이 1건", briefing["narration"])
+        self.assertNotIn("화면 전용 제목", briefing["narration"])
+        self.assertEqual(briefing["cards"][1]["body"], "화면 전용 제목")
+
+    def test_briefing_voice_reuses_the_board_and_rejects_unknown_ids(self):
+        from core.sleep_overlay_ui import create_sleep_overlay_router
+
+        app = FastAPI()
+        app.include_router(create_sleep_overlay_router())
+        client = TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 51000))
+        cleared = {"has_changes": False, "cards": []}
+        changed = {"has_changes": True, "cards": [{
+            "title": "모델 전환 1건", "body": "화면에만 표시할 세부 정보",
+            "narration": "모델 전환이 1건 있었습니다.",
+        }]}
+        with patch("core.sleep_overlay_ui.collect_away_briefing", new=AsyncMock(
+            side_effect=[cleared, changed],
+        )) as collect, patch("core.sleep_overlay_ui._synthesize_or_load_voice", new=AsyncMock(
+            return_value=(b"test wav", "audio/wav", "isolated"),
+        )) as synthesize:
+            self.assertEqual(client.post("/sleep-overlay/voice?kind=briefing").status_code, 404)
+            for expected, kind in [
+                ("특이사항 없습니다.", "briefing_clear"), ("모델 전환이 1건 있었습니다.", "briefing"),
+            ]:
+                briefing = client.get("/sleep-overlay/briefing?away=300").json()
+                self.assertEqual(briefing["narration"], expected)
+                response = client.post("/sleep-overlay/voice", params={
+                    "kind": "briefing", "narration_id": briefing["narration_id"],
+                })
+                self.assertEqual(response.headers["content-type"], "audio/wav")
+                self.assertEqual(response.content, b"test wav")
+                kwargs = {"narration": expected} if kind == "briefing" else {}
+                synthesize.assert_awaited_with(kind, **kwargs, cached_only=False)
+            # 캐시 전용 요청(cached=1)은 합성 없이 캐시만 찾도록 전달됩니다.
+            client.post("/sleep-overlay/voice", params={"kind": "welcome", "cached": "1"})
+            synthesize.assert_awaited_with("welcome", cached_only=True)
+            self.assertEqual(client.post("/sleep-overlay/voice", params={"kind": "unknown"}).status_code, 404)
+            self.assertEqual(collect.await_count, 2)
+
+    def test_workspace_requires_a_live_resume_ticket(self):
+        from core.sleep_overlay_ui import create_sleep_overlay_router
+        from core.sleep_watcher import PiruSleepWatcher
+
+        watcher = PiruSleepWatcher()
+        watcher._overlay_ticket = "valid-resume-ticket"
+        app = FastAPI()
+        app.include_router(create_sleep_overlay_router(workspace_allowed=watcher.can_open_workspace))
+        client = TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 51000))
+        route = "/sleep-overlay/workspace"
+        headers = {"X-Piru-Overlay": watcher._overlay_ticket}
+        watcher._overlay_mode = "sleep"
+        self.assertEqual(client.post(route, headers=headers).status_code, 403)
+        watcher._overlay_mode = "resume"
+        watcher._overlay_preview = True
+        self.assertEqual(client.post(route, headers=headers).status_code, 403)
+        watcher._overlay_preview = False
+        self.assertEqual(client.post(route).status_code, 403)
+        self.assertEqual(client.post(route, headers=headers).status_code, 200)
+        watcher._overlay_committed = True
+        self.assertEqual(client.post(route, headers=headers).status_code, 403)
+
+    def test_only_exact_local_voice_command_starts_sleep(self):
+        server = importlib.import_module("server")
+        with patch.object(server.sleep_watcher, "trigger_sleep_sequence", return_value=True) as launch, patch.object(
+            server.brain, "think_and_reply", new=AsyncMock(return_value="ordinary chat"),
+        ):
+            headers = {"Authorization": f"Bearer {settings.PIRU_ACCESS_TOKEN}"} if settings.PIRU_ACCESS_TOKEN else {}
+            client = TestClient(server.app, base_url="http://127.0.0.1", client=("127.0.0.1", 51000))
+            remote = TestClient(server.app, base_url="http://127.0.0.1", client=("192.0.2.1", 51000))
+            payload = {"session_id": "voice_pc", "message": "잘 자."}
+            self.assertEqual(remote.post("/chat", json=payload, headers=headers).status_code, 403)
+            self.assertEqual(client.post("/chat", json={**payload, "message": "잘 자고 일어났어"},
+                                         headers=headers).json()["reply"], "ordinary chat")
+            self.assertEqual(client.post("/chat", json={**payload, "session_id": "web_browser"},
+                                         headers=headers).json()["reply"], "ordinary chat")
+            launch.assert_not_called()
+            self.assertEqual(client.post("/chat", json=payload, headers=headers).status_code, 200)
+            launch.assert_called_once_with(reason="voice_command")
+
+    def test_preview_cannot_dispatch_native_events(self):
+        from core.sleep_overlay_ui import create_sleep_overlay_router
+
+        callback = Mock(return_value=True)
+        app = FastAPI()
+        app.include_router(create_sleep_overlay_router(callback))
+        client = TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 51000))
+        payload = {"event": "sleep_commit", "mode": "sleep"}
+        self.assertEqual(client.post("/sleep-overlay/event", json={**payload, "preview": True}).status_code, 200)
+        self.assertEqual(client.post("/sleep-overlay/event", json=payload).status_code, 403)
+        callback.assert_not_called()
+        headers = {"X-Piru-Overlay": "test-ticket"}
+        self.assertEqual(client.post("/sleep-overlay/event", json=payload,
+                                     headers={**headers, "Origin": "https://example.com"}).status_code, 403)
+        self.assertEqual(client.post("/sleep-overlay/event", json={**payload, "mode": "resume"},
+                                     headers=headers).status_code, 400)
+        self.assertEqual(client.post("/sleep-overlay/event", json=payload, headers=headers).status_code, 200)
+        event, ticket = callback.call_args.args
+        self.assertEqual((event.event, ticket), ("sleep_commit", "test-ticket"))
+
+    def test_sleep_commit_consumes_ticket_and_preserves_new_resume_window(self):
+        from core.sleep_overlay_ui import OverlayEvent
+        from core.sleep_watcher import PiruSleepWatcher
+
+        watcher = PiruSleepWatcher()
+        watcher._overlay_mode = "sleep"
+        watcher._overlay_ticket = "sleep-ticket"
+        event = OverlayEvent(event="sleep_commit", mode="sleep")
+        with patch("core.sleep_watcher.threading.Thread") as thread, patch(
+            "core.sleep_watcher.enter_windows_sleep"
+        ) as suspend, patch("core.sleep_watcher.time.sleep"):
+            self.assertFalse(watcher.handle_overlay_event(event, "wrong-ticket"))
+            self.assertTrue(watcher.handle_overlay_event(event, "sleep-ticket"))
+            self.assertFalse(watcher.handle_overlay_event(event, "sleep-ticket"))
+            thread.assert_called_once()
+            resume_proc = Mock()
+            watcher._overlay_proc = resume_proc
+            watcher._overlay_ticket = "resume-ticket"
+            watcher._overlay_mode = "resume"
+            thread.call_args.kwargs["target"]()
+            suspend.assert_called_once()
+            resume_proc.terminate.assert_not_called()
+            self.assertEqual(watcher._overlay_mode, "resume")
+
+    def test_locked_power_resume_waits_for_unlock(self):
+        from core.sleep_watcher import PiruSleepWatcher
+
+        watcher = PiruSleepWatcher()
+        watcher._away_started_at = 1.0
+        watcher._last_resume_at = -10
+        with patch.object(watcher, "is_enabled", return_value=True), patch(
+            "core.sleep_watcher.session_locked", return_value=True
+        ), patch.object(watcher, "_launch_overlay", return_value=True) as launch:
+            self.assertFalse(watcher.trigger_resume_sequence(reason="power_resume", away_seconds=300))
+            self.assertEqual(watcher._away_started_at, 1.0)
+            launch.assert_not_called()
+            self.assertTrue(watcher.trigger_resume_sequence(reason="session_unlock", away_seconds=301))
+            launch.assert_called_once_with("resume", away_seconds=301, preview=False)
+
+    def test_idle_power_settings_follow_ac_dc_and_respect_never(self):
+        from core.sleep_watcher import PiruSleepWatcher
+
+        watcher = PiruSleepWatcher()
+        with patch("core.sleep_watcher.is_on_ac_power", return_value=True) as ac, patch(
+            "core.sleep_watcher._query_powercfg_seconds", return_value=(0, 180)
+        ), patch("core.sleep_watcher.get_idle_seconds", return_value=170), patch.object(
+            watcher, "is_enabled", return_value=True
+        ), patch.object(watcher, "trigger_sleep_sequence") as launch:
+            watcher._check_idle_sleep()
+            launch.assert_not_called()
+            ac.return_value = False
+            watcher._check_idle_sleep()
+            launch.assert_called_once_with(reason="idle_170s")
 
 
 class NativeShellTest(unittest.TestCase):

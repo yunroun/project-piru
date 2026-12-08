@@ -1,9 +1,10 @@
 "use strict";
 
 const find = id => document.getElementById(id);
+const overlayMode = document.body.dataset.overlay;
 const fragment = new URLSearchParams(location.hash.slice(1));
-const session = fragment.get("session") || sessionStorage.getItem("piru-boot-session");
-if (fragment.has("session")) {
+const session = overlayMode ? null : fragment.get("session") || sessionStorage.getItem("piru-boot-session");
+if (!overlayMode && fragment.has("session")) {
   sessionStorage.setItem("piru-boot-session", session);
   history.replaceState(null, "", location.pathname);
 }
@@ -19,6 +20,7 @@ const stageLabels = {
 let preview = true;
 let workspace = false;
 let hubToken = "";
+let hubBase = "";
 let selection = false;
 let confirmation = "";
 let nativeUnavailable = false;
@@ -43,6 +45,18 @@ let lookY = 0;
 let gazeX = 0;
 let gazeY = 0;
 let currentPage = "/";
+// 부팅 인트로(intro.js). 불러오지 못하면 연출 없이 곧바로 메뉴를 보여 줍니다.
+const Intro = typeof PiruIntro !== "undefined" ? PiruIntro : {
+  eyelid: () => 0, wake: () => Promise.resolve(), reveal: () => Promise.resolve(), skip() {},
+  lockscreen: false, revealed: true, ready: Promise.resolve()
+};
+if (typeof PiruIntro === "undefined") {
+  document.body.dataset.intro = "revealed";
+  document.body.dataset.introReady = "true";
+}
+// 초상화가 준비되면 아바타를 제자리에서 나타나게 함 (늦어져도 1.5초 뒤에는 반드시 표시)
+const markIntroReady = () => { document.body.dataset.introReady = "true"; };
+setTimeout(markIntroReady, 1500);
 
 function state(name) {
   document.body.dataset.state = name;
@@ -71,9 +85,44 @@ function loadWorkspacePage(path) {
   } else {
     const frame = find("hub");
     const hash = hubToken ? "#token=" + encodeURIComponent(hubToken) : "";
-    frame.src = path + hash;
+    if (!frame.dataset.contained) {
+      frame.dataset.contained = "true";
+      frame.addEventListener("load", () => containHubLinks(frame));
+    }
+    frame.src = (hubBase || "") + path + hash;
     frame.hidden = false;
   }
+}
+
+// 허브 안의 '새 창' 링크(target=_blank 등)와 window.open 을 셸 안 화면에서 열도록 바꿈.
+// 키오스크 Edge 에서는 새 창이 셸 전체를 덮어 위쪽 도구 막대(ON/OFF·터미널·Windows 열기)가 사라지기 때문.
+function openInHub(frame, href) {
+  let url;
+  try { url = new URL(href, frame.contentWindow.location.href); } catch { return; }
+  if (url.origin !== location.origin) {
+    message.textContent = "외부 사이트는 'Windows 열기' 후 브라우저에서 열어 주세요.";
+    return;
+  }
+  for (const button of document.querySelectorAll("[data-page]")) {
+    button.setAttribute("aria-pressed", String(button.dataset.page === url.pathname));
+  }
+  if (!url.hash && hubToken) url.hash = "token=" + encodeURIComponent(hubToken);
+  frame.src = url.pathname + url.search + url.hash;
+}
+
+function containHubLinks(frame) {
+  let win;
+  try { win = frame.contentWindow; void win.document; } catch { return; }  // 다른 출처면 건드리지 않음
+  win.open = href => { openInHub(frame, href || "/"); return null; };
+  win.document.addEventListener("click", event => {
+    const link = event.target.closest && event.target.closest("a[href]");
+    if (!link) return;
+    const target = (link.getAttribute("target") || "").toLowerCase();
+    if (target && target !== "_self") {
+      event.preventDefault();
+      openInHub(frame, link.href);
+    }
+  }, true);
 }
 
 function apply(result) {
@@ -83,12 +132,36 @@ function apply(result) {
   if (result.mode === "workspace" && !workspace) {
     workspace = true;
     hubToken = result.hub_token;
+    hubBase = result.hub_base || "";
     stopGreeting();
     if (browserRecognition) browserRecognition.abort();
     find("welcome").hidden = true;
     find("workspace").hidden = false;
     loadWorkspacePage(currentPage);
     document.querySelector("[data-page]").focus();
+  }
+  if (result.controls) {
+    const labels = {
+      custom_shell: ["커스텀 셸 OFF", "커스텀 셸 ON"],
+      local_voice: ["보이스 OFF", "보이스 ON"],
+      gpu_guard: ["GPU 양보 OFF", "GPU 양보 ON"]
+    };
+    for (const [key, pair] of Object.entries(labels)) {
+      const btn = document.querySelector(`[data-toggle="${key}"]`);
+      if (!btn) continue;
+      const on = Boolean(result.controls[key]);
+      btn.setAttribute("aria-pressed", String(on));
+      btn.textContent = on ? pair[1] : pair[0];
+      // 로컬 보이스는 모델을 불러오는 동안(약 1분) 경과 시간과 함께 '준비 중'으로 표시.
+      // 이 사이 피루의 말소리는 같은 Kore 음색의 Gemini 음성(폴백)이라 이미 켜진 것처럼 들릴 수 있음
+      if (key === "local_voice" && result.controls.local_voice_state === "starting") {
+        const seconds = Number(result.controls.local_voice_elapsed) || 0;
+        btn.textContent = seconds ? `보이스 준비 중 · ${seconds}초` : "보이스 준비 중";
+        btn.title = "로컬 음성 모델을 불러오는 중입니다 (약 1분). 그동안은 Gemini 음성으로 말합니다.";
+      } else if (key === "local_voice") {
+        btn.title = "";
+      }
+    }
   }
   nativeUnavailable = result.voice === "unavailable";
   if (!speechActive && !browserRecognition) {
@@ -120,6 +193,7 @@ async function request(operation, payload) {
 function choose(command) {
   if (!session || selection) return;
   selection = true;
+  Intro.skip();
   if (!["terminal", "editor", "notepad"].includes(command)) {
     stopGreeting();
     if (browserRecognition) browserRecognition.abort();
@@ -167,6 +241,46 @@ function stopGreeting() {
   spokenAt = null;
 }
 
+function startAvatarSpeech() {
+  stopGreeting();
+  speechActive = true;
+  state("greeting");
+  let resuming;
+  try {
+    audioContext = window.AudioContext ? new AudioContext() : null;
+    resuming = audioContext?.resume().catch(() => {});
+  } catch {
+    audioContext = null;
+  }
+  return {generation: audioGeneration, resuming};
+}
+
+function loadAvatarAudio(blob, playback, text, marks = []) {
+  const {generation, resuming} = playback;
+  const audio = new Audio(URL.createObjectURL(blob));
+  currentAudio = audio;
+  audio.addEventListener("loadedmetadata", () => {
+    if (generation !== audioGeneration) return;
+    speechFrames = PiruSpeech.timeline(text, 0, marks);
+  }, {once: true});
+  function attachAnalyser() {
+    if (generation !== audioGeneration || audio !== currentAudio || analyser || audioContext?.state !== "running") return;
+    try {
+      const node = audioContext.createAnalyser();
+      node.fftSize = 1024;
+      node.connect(audioContext.destination);
+      audioContext.createMediaElementSource(audio).connect(node);
+      samples = new Float32Array(node.fftSize);
+      analyser = node;
+    } catch {
+      analyser = null;
+    }
+  }
+  attachAnalyser();
+  resuming?.then(attachAnalyser);
+  return audio;
+}
+
 async function browserGreeting(done, generation) {
   const synthesis = window.speechSynthesis;
   const unavailable = () => {
@@ -194,6 +308,8 @@ async function browserGreeting(done, generation) {
   }
   if (generation !== audioGeneration) return;
   if (!voice) return unavailable();
+  await Intro.ready;
+  if (generation !== audioGeneration) return;
   const text = find("greeting").textContent.replace("환영합니다.", "환영합니다,");
   const utterance = new SpeechSynthesisUtterance(text);
   utterance.lang = "ko-KR";
@@ -209,6 +325,7 @@ async function browserGreeting(done, generation) {
   utterance.onboundary = event => {
     const word = text.slice(event.charIndex).match(/^[^\s,.!?，。！？]+/u)?.[0];
     if (!word) return;
+    if (word.startsWith("어떤")) Intro.reveal();  // 브라우저 음성은 멈추지 않고 둘째 문장에서 메뉴 등장
     speechFrames = PiruSpeech.timeline(word, Math.max(110, word.length * 115));
     spokenAt = performance.now();
   };
@@ -219,14 +336,13 @@ async function browserGreeting(done, generation) {
 
 async function greet(autoListen = false) {
   if (!session) return;
-  stopGreeting();
+  const playback = startAvatarSpeech();
   message.textContent = "";
-  const generation = audioGeneration;
-  speechActive = true;
-  state("greeting");
+  const {generation} = playback;
   function done() {
     if (generation !== audioGeneration) return;
     stopGreeting();
+    Intro.reveal();
     state("complete");
     if (autoListen && !preview) listen(true);
   }
@@ -235,17 +351,10 @@ async function greet(autoListen = false) {
     message.textContent = "인사 음성을 받았지만 재생하지 못했습니다. 다시 듣기를 눌러 주세요.";
     done();
   }
-  // 사용자 제스처가 필요한 창 모드에서도 클릭 중 오디오 컨텍스트를 시작합니다.
-  let resuming;
-  try {
-    audioContext = window.AudioContext ? new AudioContext() : null;
-    resuming = audioContext?.resume().catch(() => {});
-  } catch {
-    audioContext = null;
-  }
   let blob;
   let voice;
   let marks = [];
+  let splitMs = 0;
   try {
     const response = await fetch("/boot-shell/greeting", {
       method: "POST", headers, signal: AbortSignal.timeout(24000)
@@ -256,6 +365,10 @@ async function greet(autoListen = false) {
       const value = JSON.parse(response.headers.get("X-Piru-Speech-Marks") || "[]");
       if (Array.isArray(value)) marks = value;
     } catch {}
+    // 첫 문장과 둘째 문장 사이 무음 지점: WAV는 서버 계산값, Edge MP3는 단어 경계('어떤') 직전
+    splitMs = Number(response.headers.get("X-Piru-Greeting-Split")) || 0;
+    const second = marks.find(mark => String(mark[2] || "").startsWith("어떤"));
+    if (!splitMs && second) splitMs = Math.max(0, Number(second[0]) - 80);
     blob = await response.blob();
   } catch {
     if (generation !== audioGeneration) return;
@@ -266,7 +379,7 @@ async function greet(autoListen = false) {
   }
   if (generation !== audioGeneration) return;
   try {
-    currentAudio = new Audio(URL.createObjectURL(blob));
+    loadAvatarAudio(blob, playback, find("greeting").textContent, marks);
     currentAudio.addEventListener("playing", () => {
       if (generation !== audioGeneration) return;
       if (voice === "Kore") {
@@ -275,28 +388,23 @@ async function greet(autoListen = false) {
         message.textContent = "Kore를 불러오지 못해 선희 음성을 재생합니다.";
       }
     }, {once: true});
-    currentAudio.addEventListener("loadedmetadata", () => {
-      if (generation !== audioGeneration) return;
-      speechFrames = PiruSpeech.timeline(find("greeting").textContent, 0, marks);
-    }, {once: true});
-    function attachAnalyser() {
-      if (generation !== audioGeneration || !currentAudio || analyser || audioContext?.state !== "running") return;
-      try {
-        const node = audioContext.createAnalyser();
-        node.fftSize = 1024;
-        node.connect(audioContext.destination);
-        audioContext.createMediaElementSource(currentAudio).connect(node);
-        samples = new Float32Array(node.fftSize);
-        analyser = node;
-      } catch {
-        // Web Audio 계측을 붙이지 못해도 브라우저 미디어 재생은 계속합니다.
-        analyser = null;
-      }
-    }
-    attachAnalyser();
-    resuming?.then(attachAnalyser);
     currentAudio.onended = done;
     currentAudio.onerror = playbackFailed;
+    // 첫 인사 뒤 무음 구간에서 잠시 멈춰 왼쪽 이동·메뉴 등장 연출 후 "어떤 모드로…"를 이어서 재생
+    if (splitMs > 0 && !Intro.revealed) {
+      const audio = currentAudio;
+      const watcher = setInterval(() => {
+        if (generation !== audioGeneration || audio !== currentAudio) return clearInterval(watcher);
+        if (audio.currentTime * 1000 < splitMs || audio.paused) return;
+        clearInterval(watcher);
+        audio.pause();
+        Intro.reveal().then(() => {
+          if (generation === audioGeneration && audio === currentAudio) audio.play().catch(playbackFailed);
+        });
+      }, 15);
+    }
+    await Intro.ready;
+    if (generation !== audioGeneration) return;
     await currentAudio.play();
   } catch {
     playbackFailed();
@@ -314,14 +422,16 @@ function speechRms() {
 function animate(now) {
   const reduced = media.matches;
   const elapsed = now - blinkStart;
-  const blink = !reduced && elapsed > 0 && elapsed < 135;
-  const eyelid = blink ? Math.sin(Math.PI * elapsed / 135) : 0;
+  const naturalBlink = !Intro.posing && !reduced && elapsed > 0 && elapsed < 135;
+  // 인트로 중에는 눈을 감은 채 대기하다가 서서히 뜸 (intro.js)
+  const eyelid = Math.max(naturalBlink ? Math.sin(Math.PI * elapsed / 135) : 0, Intro.eyelid(now));
+  const blink = eyelid > .5;
   if (elapsed > 135) blinkStart = now + 2400 + Math.random() * 4200;
   gazeX += (lookX - gazeX) * .075;
   gazeY += (lookY - gazeY) * .075;
   const x = reduced ? 0 : gazeX;
   const y = reduced ? 0 : gazeY;
-  const breath = reduced ? 0 : Math.sin(now / 910);
+  const breath = reduced || Intro.posing ? 0 : Math.sin(now / 910);
   const playing = speechActive && currentAudio && !currentAudio.paused;
   const clock = playing ? currentAudio.currentTime * 1000 :
     speechActive && spokenAt !== null ? now - spokenAt : -1;
@@ -347,8 +457,14 @@ function animate(now) {
     portrait.querySelector("#head-motion").setAttribute("transform", `translate(${x} ${breath}) rotate(${x * .45 + nod + breath * .4} 260 265)`);
     portrait.querySelector("#pupils").setAttribute("transform", `translate(${x * .42} ${y * .44})`);
     portrait.querySelector("#brows").setAttribute("transform", `translate(0 ${current === "greeting" || current === "complete" ? -2 : 0})`);
-    portrait.querySelector("#eyes-open").setAttribute("display", blink ? "none" : "inline");
-    portrait.querySelector("#eyes-closed").setAttribute("display", blink ? "inline" : "none");
+    const eyesOpen = portrait.querySelector("#eyes-open");
+    const eyesClosed = portrait.querySelector("#eyes-closed");
+    eyesOpen.setAttribute("display", overlayMode || !blink ? "inline" : "none");
+    eyesClosed.setAttribute("display", overlayMode || blink ? "inline" : "none");
+    if (overlayMode) {
+      eyesOpen.setAttribute("opacity", 1 - eyelid);
+      eyesClosed.setAttribute("opacity", eyelid);
+    }
     const width = 1 - energy * .15;
     const height = 1 + energy * .62;
     portrait.querySelector("#mouth").setAttribute("transform", `translate(261 263) scale(${width} ${height}) translate(-261 -263)`);
@@ -364,7 +480,8 @@ function animate(now) {
 animate.lastPost = 0;
 
 async function loadModel() {
-  if (document.body.dataset.avatar !== "true" || navigator.onLine === false) return;
+  // The sleep artwork is composed from the portrait and shares its exact framing.
+  if (overlayMode || document.body.dataset.avatar !== "true" || navigator.onLine === false) return;
   const controller = new AbortController();
   let frame;
   const fallback = () => {
@@ -444,6 +561,77 @@ async function loadRasterPortrait() {
     }
   }
 
+  // 완전히 감은 눈: 눈 영역을 눈꺼풀~볼 피부색으로 부드럽게 덮고, 아래로 휜 눈꺼풀 선과 바깥쪽 속눈썹을 그립니다.
+  // 좌표는 초상화 원본 픽셀 기준 (outer = 바깥 눈꼬리, inner = 안쪽 눈꼬리)
+  const closedEyes = [
+    {outer: [384, 444], inner: [504, 452], top: 419, bottom: 470},
+    {outer: [718, 438], inner: [594, 451], top: 419, bottom: 470}
+  ];
+  try {
+    const probe = document.createElement("canvas");
+    probe.width = image.naturalWidth;
+    probe.height = image.naturalHeight;
+    const pctx = probe.getContext("2d", {willReadFrequently: true});
+    pctx.drawImage(image, 0, 0);
+    const average = (x, y) => {
+      const data = pctx.getImageData(Math.round(x) - 3, Math.round(y) - 3, 7, 7).data;
+      const sum = [0, 0, 0];
+      for (let i = 0; i < data.length; i += 4) for (let c = 0; c < 3; c++) sum[c] += data[i + c];
+      return sum.map(v => Math.round(v / (data.length / 4)));
+    };
+    for (const eye of closedEyes) {
+      const cx = (eye.outer[0] + eye.inner[0]) / 2;
+      const cheek = average(cx, eye.bottom + 11);
+      let lid = average(cx, eye.top - 9);
+      if (lid[0] + lid[1] + lid[2] < (cheek[0] + cheek[1] + cheek[2]) * .8) lid = cheek.map(v => Math.round(v * .93));
+      eye.cheek = `rgb(${cheek})`;
+      eye.lid = `rgb(${lid})`;
+    }
+  } catch {
+    for (const eye of closedEyes) { eye.cheek = "rgb(236,203,188)"; eye.lid = "rgb(222,187,172)"; }
+  }
+  function closedEye(eye, amount) {
+    const [ox, oy] = eye.outer;
+    const [ix, iy] = eye.inner;
+    const x0 = Math.min(ox, ix), x1 = Math.max(ox, ix);
+    ctx.save();
+    ctx.globalAlpha = amount;
+    const fill = ctx.createLinearGradient(0, eye.top - 6, 0, eye.bottom + 4);
+    fill.addColorStop(0, eye.lid);
+    fill.addColorStop(1, eye.cheek);
+    ctx.filter = "blur(3.5px)";
+    ctx.fillStyle = fill;
+    ctx.beginPath();
+    ctx.ellipse((x0 + x1) / 2, (eye.top + eye.bottom) / 2 - 1, (x1 - x0) / 2 - 1, (eye.bottom - eye.top) / 2 + 5, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.filter = "none";
+    // 눈꺼풀 선: 바깥 눈꼬리에서 안쪽으로, 아래로 부드럽게 휜 곡선 (가운데가 두껍고 끝이 가늘게)
+    const midX = (ox + ix) / 2, midY = (oy + iy) / 2 + 17;
+    const point = t => [(1 - t) ** 2 * ox + 2 * (1 - t) * t * midX + t * t * ix,
+      (1 - t) ** 2 * (oy + 3) + 2 * (1 - t) * t * midY + t * t * (iy + 2)];
+    ctx.strokeStyle = "#2b1b18";
+    ctx.lineCap = "round";
+    for (let k = 0; k < 24; k++) {
+      const a = point(k / 24), b = point((k + 1) / 24);
+      ctx.lineWidth = 1.6 + 3.4 * Math.sin(Math.PI * (k + .5) / 24) * (1 - .35 * k / 24);
+      ctx.beginPath();
+      ctx.moveTo(...a);
+      ctx.lineTo(...b);
+      ctx.stroke();
+    }
+    // 바깥쪽 속눈썹 3가닥
+    const outward = Math.sign(ox - ix);
+    ctx.lineWidth = 2;
+    for (const [t, dx, dy] of [[.03, 11, 1], [.1, 10, 7], [.18, 7, 11]]) {
+      const [bx, by] = point(t);
+      ctx.beginPath();
+      ctx.moveTo(bx, by);
+      ctx.quadraticCurveTo(bx + outward * dx * .6, by + dy * .3, bx + outward * dx, by + dy);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
   ctx.drawImage(image, 0, 0);
   const drawMouth = sheetReady ? PiruMouth.makeRenderer(ctx, image, sheet) : null;
   let lastFrame = -Infinity;
@@ -460,6 +648,9 @@ async function loadRasterPortrait() {
     if (blink > 0) {
       blinkEye(382, 521, 445, 31, blink);
       blinkEye(581, 714, 443, 30, blink);
+      // 거의 감긴 구간부터는 실제로 감은 눈 모양으로 교차 전환 (잠금화면 대기·눈 뜨기 시작·깜빡임 정점)
+      const closed = Math.min(1, Math.max(0, (blink - .68) / .27));
+      if (closed > 0) for (const eye of closedEyes) closedEye(eye, closed);
     }
     if (speaking) drawMouth(pose);
   };
@@ -491,25 +682,28 @@ async function heartbeat() {
   }
 }
 
-dialog.addEventListener("close", () => {
-  const value = dialog.returnValue;
-  const token = confirmation;
-  confirmation = "";
-  dialog.returnValue = "";
-  if (value === "confirm") request("confirm", {confirmation: token});
-  else if (value !== "expired") request("cancel");
-});
-document.querySelectorAll("[data-action]").forEach(button => button.addEventListener("click", () => choose(button.dataset.action)));
-document.querySelectorAll("[data-page]").forEach(button => button.addEventListener("click", () => loadWorkspacePage(button.dataset.page)));
-find("listen").addEventListener("click", () => { stopGreeting(); listen(); });
-find("speak").addEventListener("click", () => greet());
+if (!overlayMode) {
+  dialog.addEventListener("close", () => {
+    const value = dialog.returnValue;
+    const token = confirmation;
+    confirmation = "";
+    dialog.returnValue = "";
+    if (value === "confirm") request("confirm", {confirmation: token});
+    else if (value !== "expired") request("cancel");
+  });
+  document.querySelectorAll("[data-action]").forEach(button => button.addEventListener("click", () => choose(button.dataset.action)));
+  document.querySelectorAll("[data-page]").forEach(button => button.addEventListener("click", () => loadWorkspacePage(button.dataset.page)));
+  document.querySelectorAll("[data-toggle]").forEach(button => button.addEventListener("click", () => request("toggle", {action: button.dataset.toggle})));
+  find("listen").addEventListener("click", () => { stopGreeting(); listen(); });
+  find("speak").addEventListener("click", () => greet());
+}
 window.addEventListener("pointermove", event => {
   const bounds = avatar.getBoundingClientRect();
   lookX = Math.max(-6, Math.min(6, (event.clientX - bounds.left - bounds.width / 2) / 42));
   lookY = Math.max(-4, Math.min(4, (event.clientY - bounds.top - bounds.height * .38) / 50));
 }, {passive: true});
 window.addEventListener("keydown", event => {
-  if (event.repeat) return;
+  if (overlayMode || event.repeat) return;
   if (event.ctrlKey && event.altKey && event.code === "KeyW") {
     event.preventDefault();
     choose("desktop");
@@ -519,13 +713,24 @@ window.addEventListener("keydown", event => {
   }
 });
 requestAnimationFrame(animate);
-loadPortrait().then(loadModel).catch(error => { message.textContent = error.message; });
-if (session) {
+loadPortrait().finally(markIntroReady).then(loadModel).catch(error => { message.textContent = error.message; });
+if (overlayMode) {
+  state("idle");
+} else if (session) {
   request("status").then(result => {
-    if (result && !workspace) greet(true);
+    if (result && !workspace) {
+      Intro.wake();  // 눈을 뜨는 동안 인사 음성을 미리 받아 둠
+      greet(true);
+    } else {
+      Intro.skip();
+    }
     setTimeout(heartbeat, 900);
   });
+} else if (Intro.lockscreen) {
+  // 잠금화면 이미지 캡처용: 눈 감고 대기하는 장면에 멈춤
+  state("idle");
 } else {
+  Intro.skip();
   find("connection").textContent = "런처가 연결되지 않았습니다";
   message.textContent = "버튼과 음성 명령을 사용하려면 Piru Boot Shell 런처를 실행해 주세요.";
   document.querySelectorAll("button").forEach(button => { button.disabled = true; });

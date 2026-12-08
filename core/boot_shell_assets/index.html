@@ -7,9 +7,12 @@
   <link rel="stylesheet" href="/boot-shell/assets/style.css">
   <script defer src="/boot-shell/assets/speech.js"></script>
   <script defer src="/boot-shell/assets/mouth.js"></script>
+  <script defer src="/boot-shell/assets/intro.js"></script>
   <script defer src="/boot-shell/assets/shell.js"></script>
+  <!-- PIRU_OVERLAY_SCRIPT -->
 </head>
-<body data-avatar="__PIRU_AVATAR__" data-state="greeting">
+<body data-avatar="__PIRU_AVATAR__" data-state="greeting" data-intro="__PIRU_INTRO__" __PIRU_OVERLAY__>
+  <!-- PIRU_LOCK_IMAGE -->
   <header class="top"><span class="brand"><i></i> PIRU <span>BOOT SHELL</span></span><span id="connection">로컬 세션 연결 중</span></header>
   <main id="welcome">
     <section class="stage" aria-label="움직이는 피루 아바타">
@@ -20,6 +23,7 @@
       <div class="avatar-note"><span></span><span id="avatar-state">인사하는 중</span></div>
     </section>
     <section class="choices" aria-labelledby="greeting">
+      <!-- PIRU_CHOICES_START -->
       <h1 id="greeting">__PIRU_GREETING__</h1>
       <div class="modes">
         <button class="mode" type="button" data-action="desktop"><kbd>1</kbd><span><b>Windows 바탕화면</b><small>평소처럼 Windows 시작</small></span><span aria-hidden="true">↗</span></button>
@@ -30,6 +34,7 @@
         <button type="button" id="listen">음성 명령 듣기</button>
         <button type="button" id="speak">인사 다시 듣기</button>
       </div>
+      <!-- PIRU_CHOICES_END -->
     </section>
   </main>
   <section id="workspace" hidden aria-label="피루 워크스페이스">
@@ -37,6 +42,11 @@
       <nav aria-label="워크스페이스 화면">
         <button type="button" data-page="/" aria-pressed="true">중앙 허브</button>
         <button type="button" data-page="/monitor" aria-pressed="false">모델 모니터</button>
+      </nav>
+      <nav aria-label="시스템 제어">
+        <button type="button" data-toggle="custom_shell" aria-pressed="false">커스텀 셸 OFF</button>
+        <button type="button" data-toggle="local_voice" aria-pressed="false">보이스 OFF</button>
+        <button type="button" data-toggle="gpu_guard" aria-pressed="true">GPU 양보 ON</button>
       </nav>
       <nav aria-label="빠른 앱 실행">
         <button type="button" data-action="terminal">터미널</button>

@@ -89,6 +89,7 @@ class PCControllerTool(BaseTool):
             "- '노래 멈춰봐', '다시 재생해', '다음 곡 틀어줘': control_media 액션\n"
             "- '화면 밝기 50으로 해줘', '화면 좀 밝게/어둡게 해줘': set_brightness 액션\n"
             "- '바탕화면 보여줘', '모든 창 최소화해줘': show_desktop 액션\n"
+            "- '절전 모드 들어가줘', '잘 자', '노트북 재워줘': sleep 액션 (3초 눈 감기 연출 후 절전 진입)\n"
             "- '크롬으로 00 검색해서 첫 번째 사이트 들어가줘': search_and_open_first_site 액션\n"
             "- '유튜브 영상 틀어줘': play_youtube_first 액션\n"
             "- '유튜브 채널 들어가줘': open_youtube_channel 액션"
@@ -109,6 +110,7 @@ class PCControllerTool(BaseTool):
                         "control_media",
                         "set_brightness",
                         "show_desktop",
+                        "sleep",
                         "open_website", 
                         "play_youtube_first", 
                         "open_youtube_channel", 
@@ -122,6 +124,7 @@ class PCControllerTool(BaseTool):
                         "'control_media'(PC 미디어 재생 제어: target에 'play_pause', 'next', 'prev', 'stop'), "
                         "'set_brightness'(노트북 화면 밝기 조절: target에 '50', 'up', 'down'), "
                         "'show_desktop'(모든 창 최소화 및 바탕화면 보기), "
+                        "'sleep'(피루 3초 눈 감기 연출 후 Windows 절전 모드 진입), "
                         "'open_website'(지정 URL 열기), "
                         "'play_youtube_first'(유튜브 1위 영상 자동 재생), "
                         "'open_youtube_channel'(유튜브 1위 채널 홈 입장), "
@@ -265,6 +268,12 @@ class PCControllerTool(BaseTool):
             # 1-7. 바탕화면 보기 / 모든 창 최소화
             elif action == "show_desktop":
                 return await self._show_desktop()
+            elif action == "sleep":
+                from core.sleep_watcher import sleep_watcher
+                ok = sleep_watcher.trigger_sleep_sequence(reason="voice_command")
+                if ok:
+                    return {"status": "success", "message": "3초간 눈을 감은 뒤 절전 모드로 전환합니다. 움직이면 취소됩니다."}
+                return {"status": "error", "message": "절전 연출 오버레이를 시작할 수 없습니다."}
 
             # 2. 검색 후 1위 공식 사이트로 직통 입장
             elif action == "search_and_open_first_site":
