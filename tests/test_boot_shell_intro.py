@@ -4,6 +4,7 @@
 실행: python -m unittest tests.test_boot_shell_intro
 """
 import array
+import ctypes
 import io
 import json
 import math
@@ -13,8 +14,10 @@ import time
 import unittest
 import wave
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, Mock, call, patch
+from uuid import uuid4
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -122,15 +125,20 @@ class IntroRoutesTest(unittest.TestCase):
 @unittest.skipUnless(os.name == "nt", "Windows 이름 있는 뮤텍스")
 class HudHidesForShellTest(unittest.TestCase):
     def test_mutex_tracks_fullscreen_shell_only(self):
-        from tools.boot_shell import ShellPresence
-        from tools.desktop_hud import boot_shell_fullscreen_active
+        from tools import boot_shell, desktop_hud
 
-        self.assertFalse(boot_shell_fullscreen_active())
-        with ShellPresence(enabled=False):  # 창 모드 미리보기는 HUD를 숨기지 않음
-            self.assertFalse(boot_shell_fullscreen_active())
-        with ShellPresence():
-            self.assertTrue(boot_shell_fullscreen_active())
-        self.assertFalse(boot_shell_fullscreen_active())  # 셸이 끝나면 다시 표시
+        self.assertEqual(boot_shell.SHELL_PRESENCE_MUTEX, desktop_hud.BOOT_SHELL_MUTEX)
+        mutex = f"Local\\PiruBootShellIntroTest-{uuid4()}"
+        with (
+            patch.object(boot_shell, "SHELL_PRESENCE_MUTEX", mutex),
+            patch.object(desktop_hud, "BOOT_SHELL_MUTEX", mutex),
+        ):
+            self.assertFalse(desktop_hud.boot_shell_fullscreen_active())
+            with boot_shell.ShellPresence(enabled=False):  # 창 모드 미리보기
+                self.assertFalse(desktop_hud.boot_shell_fullscreen_active())
+            with boot_shell.ShellPresence():
+                self.assertTrue(desktop_hud.boot_shell_fullscreen_active())
+            self.assertFalse(desktop_hud.boot_shell_fullscreen_active())
 
     def test_hud_withdraws_and_restores(self):
         from tools import desktop_hud
@@ -207,8 +215,17 @@ class VoiceServerWindowTest(unittest.TestCase):
     def test_stop_runs_taskkill_without_window(self):
         manager = self.manager
         manager.QWEN3_PID_FILE.write_text('{"pid": 4321}', encoding="utf-8")
-        with patch.object(manager.os, "name", "nt"), patch.object(manager.subprocess, "run") as run:
-            manager.cmd_stop(manager.QWEN3_PID_FILE, "Qwen3-TTS")
+        command = ["taskkill", "/F", "/T", "/PID", "4321"]
+        stopped = manager.subprocess.CompletedProcess(command, returncode=0)
+        with (
+            patch.object(manager.os, "name", "nt"),
+            patch.object(manager.subprocess, "run", return_value=stopped) as run,
+            patch.object(manager, "_pid_alive") as pid_alive,
+        ):
+            self.assertEqual(manager.cmd_stop(manager.QWEN3_PID_FILE, "Qwen3-TTS"), 0)
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[0], command)
+        pid_alive.assert_not_called()
         self.assertTrue(run.call_args.kwargs["creationflags"] & 0x08000000)
         self.assertFalse(manager.QWEN3_PID_FILE.exists())
 
@@ -283,10 +300,19 @@ class WorkspaceVoiceControlTest(unittest.TestCase):
     """관리자 모드 상태 응답이 로컬 보이스 '준비 중'과 경과 시간을 알려 주는지 (실제 레지스트리·서버 미사용)"""
 
     def test_status_reports_loading_voice(self):
+        from core import boot_shell_ui
         from core.workflows.safe_action_guard import SafeActionGuard
         from tools import voice_clone_manager as manager
 
-        with tempfile.TemporaryDirectory() as directory:
+        now = 1_800_000_000
+        clock = SimpleNamespace(time=lambda: now, monotonic=lambda: 100.0)
+        setup = SimpleNamespace(configure=lambda registry, op: "Windows 기본 셸")
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(boot_shell_ui, "time", clock),
+            patch.dict("sys.modules", {"setup_boot_shell": setup}),
+            patch.object(manager, "qwen3_state", return_value="off") as voice_state,
+        ):
             root = Path(directory)
             pid_file = root / "qwen3tts.pid"
             app = FastAPI()
@@ -298,21 +324,19 @@ class WorkspaceVoiceControlTest(unittest.TestCase):
                 credentials["Authorization"] = "Bearer " + settings.PIRU_ACCESS_TOKEN
             sid = client.post("/boot-shell/action", headers=credentials, json={"operation": "register"}).json()["session"]
             browser = {"X-Piru-Session": sid}
-            setup = SimpleNamespace(configure=lambda registry, op: "Windows 기본 셸")
-            with patch.dict("sys.modules", {"setup_boot_shell": setup}), \
-                    patch.object(manager, "QWEN3_PID_FILE", pid_file), \
-                    patch.object(manager, "_is_port_open", return_value=False):
+            with patch.object(manager, "QWEN3_PID_FILE", pid_file):
                 client.post("/boot-shell/action", headers=browser, json={"operation": "voice", "text": "피루 관리자 모드 켜줘"})
                 off = client.post("/boot-shell/action", headers=browser, json={"operation": "status"}).json()["controls"]
                 pid_file.write_text(json.dumps({"pid": os.getpid()}), encoding="utf-8")
-                started = time.time() - 42
+                started = now - 42
                 os.utime(pid_file, (started, started))
+                voice_state.return_value = "starting"
                 loading = client.post("/boot-shell/action", headers=browser, json={"operation": "status"}).json()["controls"]
-            with patch.object(manager, "_is_port_open", return_value=True), patch.dict("sys.modules", {"setup_boot_shell": setup}):
+                voice_state.return_value = "on"
                 ready = client.post("/boot-shell/action", headers=browser, json={"operation": "status"}).json()["controls"]
         self.assertEqual((off["local_voice"], off["local_voice_state"]), (False, "off"))
         self.assertEqual((loading["local_voice"], loading["local_voice_state"]), (True, "starting"))
-        self.assertTrue(40 <= loading["local_voice_elapsed"] <= 50)
+        self.assertEqual(loading["local_voice_elapsed"], 42)
         self.assertEqual((ready["local_voice"], ready["local_voice_state"]), (True, "on"))
 
 
@@ -320,28 +344,43 @@ class LockScreenWaitTest(unittest.TestCase):
     """자동 재시작 로그인 뒤 잠금 화면 상태에서는 셸 화면·인사를 시작하지 않고 잠금이 풀리길 기다림"""
 
     def test_waits_until_unlocked(self):
-        from threading import Event
         from tools.boot_shell import wait_until_unlocked
 
-        states = iter([True, True, True, False])
-        calls = []
-        locked = lambda: calls.append(1) or next(states)  # noqa: E731
-        self.assertTrue(wait_until_unlocked(Event(), poll=0.001, locked=locked))
-        self.assertEqual(len(calls), 4)
+        locked = Mock(side_effect=[True, True, True, False])
+        stop = Mock(spec=Event)
+        stop.wait.side_effect = [False, False, False]
+        self.assertTrue(wait_until_unlocked(stop, poll=0.5, locked=locked))
+        self.assertEqual(locked.call_count, 4)
+        self.assertEqual(stop.wait.call_args_list, [call(0.5)] * 3)
 
     def test_stop_while_locked(self):
-        from threading import Event
         from tools.boot_shell import wait_until_unlocked
 
-        stop = Event()
-        stop.set()
-        self.assertFalse(wait_until_unlocked(stop, poll=0.001, locked=lambda: True))
+        locked = Mock(return_value=True)
+        stop = Mock(spec=Event)
+        stop.wait.return_value = True
+        self.assertFalse(wait_until_unlocked(stop, poll=0.5, locked=locked))
+        locked.assert_called_once_with()
+        stop.wait.assert_called_once_with(0.5)
 
     @unittest.skipUnless(os.name == "nt", "Windows 세션 API")
-    def test_current_interactive_session_reads_unlocked(self):
-        from tools.boot_shell import session_locked
+    def test_windows_session_flags_report_locked_or_unlocked(self):
+        from tools import boot_shell
 
-        self.assertFalse(session_locked())  # 테스트를 실행 중인 지금 세션은 잠금 해제 상태
+        # WTSINFOEXW Level, 정렬 패딩, SessionId, SessionState, SessionFlags
+        info = (ctypes.c_uint32 * 5)(1, 0, 1, 0, 0)
+
+        def query_session(server, session, info_class, buffer, size):
+            ctypes.cast(buffer, ctypes.POINTER(ctypes.c_void_p))[0] = ctypes.addressof(info)
+            return True
+
+        for flags, locked in ((0, True), (1, False)):
+            with self.subTest(flags=flags):
+                info[4] = flags
+                wts = SimpleNamespace(WTSQuerySessionInformationW=query_session, WTSFreeMemory=Mock())
+                with patch.object(boot_shell.ctypes, "windll", SimpleNamespace(wtsapi32=wts)):
+                    self.assertIs(boot_shell.session_locked(), locked)
+                wts.WTSFreeMemory.assert_called_once()
 
     def test_launcher_reregisters_after_lock_wait(self):
         """잠금 대기 뒤에는 만료됐을 세션 대신 새 세션으로 셸을 엶 (Edge 실행 직전까지만 확인)"""
