@@ -86,3 +86,5 @@ AI-secretary/
 # Logs & Temp
 *.log
 *.tmp
+
+docs/
