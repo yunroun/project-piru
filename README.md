@@ -1,4 +1,4 @@
-# 🤖 Project Piru (피루) — Adaptive 3-Track Personal AI Agent Platform
+# Project Piru (피루) — Adaptive 3-Track Personal AI Agent Platform
 
 > **무중단 3단계 LLM 페일오버 · 적응형 3트랙 실행 엔진 · MCP 클라이언트 · 실시간 토큰/비용/Failover 모니터링 · OS 레벨 Computer-Use GUI 에이전트 · 멀티 디바이스(PC · 웹 · 모바일 PWA · 워치 · 데스크탑 HUD · 음성) 연동을 통합한 개인용 AI 비서 플랫폼**
 
