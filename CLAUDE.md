@@ -14,3 +14,4 @@
    - `PROJECT_PLAN.md`, `PIRU_GUIDE.txt`, `TEST_CHECKLIST.txt`, `WORK_LOG.txt` 동기화
 6. **멀티 에이전트 협업**: Antigravity · Codex와 병행 사용 중이므로, 같은 파일을 동시에 수정하지 말고 작업 전후 `git status`를 확인하십시오.
 7. **역할과 담당 구역 (`AGENTS.md` 6장)**: Claude Code는 시스템운영실입니다. 주 담당은 `core/`(`boot_shell_assets/` 제외)·`server.py`·권한·보안·Windows 통합·`voice/`이고, 다른 실 결과의 코드 리뷰도 맡습니다. 구역 밖 파일은 "넘길 일"로 보고하고 멈추십시오. 실제 허브는 띄우거나 재시작하지 말고 사용자에게 요청하십시오.
+8. **런타임 에이전트 체계 (`AGENTS.md` 7장)**: 피루(PIRU, 이 레포)는 PD의 단일 창구인 **총괄 Hub**입니다. 하위 에이전트는 **'루'자 돌림** 코드네임을 쓰며, 1호는 **키루(KIRU) = `C:\Project\AutoQuant`(AutoQuant 2.0, AWS EC2 상주형)**입니다. 하위 에이전트끼리 직접 호출하지 않고 반드시 피루를 경유하며, 상태를 바꾸는 위임은 안전 게이트를 거칩니다. 6장의 '실'(개발 조직)과 혼동하지 마십시오.
