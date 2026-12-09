@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
 from core.config import BASE_DIR, settings
+from core.media_activity import MediaKeepAwake
 from tools.boot_shell import session_locked, windows_exe
 
 if TYPE_CHECKING:
@@ -420,6 +421,8 @@ class PiruSleepWatcher:
         self._started_at_iso: str = time.strftime("%Y-%m-%d %H:%M:%S")
         self._loaded_code_mtime: float = _latest_code_mtime()
         self._desktop_name: str = get_current_desktop_name()
+        # 브라우저 창이 가려지거나 포커스를 잃어도 소리가 나는 영상/라이브는 재생 중으로 보고 화면·절전을 유지
+        self._media = MediaKeepAwake()
 
     def is_enabled(self) -> bool:
         return os.getenv("PIRU_SLEEP_OVERLAY", "true").strip().lower() not in ("0", "false", "no", "off")
@@ -539,6 +542,7 @@ class PiruSleepWatcher:
             self._last_resume_at = now
             self._away_started_at = 0.0
             self._idle_triggered_for_cycle = False
+        self._media.resume()
         print(f"[SleepWatcher] 절전 복귀 웰컴 시작 (reason={reason}, away={away_seconds}s)")
         return self._launch_overlay("resume", away_seconds=away_seconds, preview=preview)
 
@@ -566,9 +570,12 @@ class PiruSleepWatcher:
             return self.close_overlay(ticket=ticket)
 
         def suspend() -> None:
+            # 사용자가 절전을 확정했으니 미디어 절전 방지 요청을 먼저 풀어 실제 절전을 막지 않게 한다
+            self._media.pause_for_sleep()
             if enter_windows_sleep(target_hwnd=self._hwnd):
                 time.sleep(0.8)
             else:
+                self._media.resume()
                 with self._lock:
                     if self._overlay_ticket == ticket:
                         self._away_started_at = 0.0
@@ -584,15 +591,35 @@ class PiruSleepWatcher:
             self._timeouts_refreshed_at = now
         return self._timeouts_cache
 
+    def _update_media_keep_awake(self) -> bool:
+        """감시 타이머마다 호출: 백그라운드 포함 미디어 재생 여부를 갱신하고 Windows 전원 요청을 잡거나 푼다."""
+        if not self.is_enabled() or self._session_is_locked or self._away_started_at > 0:
+            # 잠금·절전 중에는 화면을 붙잡지 않는다 (사용자가 직접 잠근 경우 포함)
+            self._media.release()
+            return False
+        if self._media.suspended:
+            self._media.resume()  # 절전에서 돌아와 잠금·부재 상태가 풀렸으면 다시 감시
+        with self._lock:
+            if self._overlay_mode == "sleep" and self._overlay_proc and self._overlay_proc.poll() is None:
+                return self._media.holding  # 눈 감기 연출 소리를 재생으로 오인하지 않도록 상태 유지
+        return self._media.poll()
+
     def _check_idle_sleep(self) -> None:
         if not self.is_enabled() or self._session_is_locked or self._away_started_at > 0:
             return
         with self._lock:
             if self._overlay_mode == "sleep" and self._overlay_proc and self._overlay_proc.poll() is None:
                 return
+        if self._media.is_playing():
+            # 포커스가 다른 창에 있어도 브라우저·플레이어 소리가 나는 동안은 피루 자동 절전 연출을 하지 않는다
+            self._idle_triggered_for_cycle = False
+            return
         idle = get_idle_seconds()
         if self._last_resume_at:
             idle = min(idle, max(0.0, time.monotonic() - self._last_resume_at))
+        if self._media.last_audible_at:
+            # 재생이 끝난 시점부터 Windows 절전 시간을 다시 센다 (영상이 끝나자마자 곧바로 잠들지 않게)
+            idle = min(idle, max(0.0, time.monotonic() - self._media.last_audible_at))
         if idle < 2.0:
             self._idle_triggered_for_cycle = False
             return
@@ -624,6 +651,7 @@ class PiruSleepWatcher:
             "overlay_guard": True,  # 복귀 화면 항상 위 + 다른 모니터 가림막
             "overlay_mode": self._overlay_mode,
             "power_timeouts": cfg,
+            "media_keep_awake": self._media.status(),
             "started_at": self._started_at_iso,
             "code_stale": code_stale,
             "desktop_name": desktop,
@@ -801,6 +829,7 @@ class PiruSleepWatcher:
                     watcher.trigger_sleep_sequence(reason="hotkey_ctrl_alt_s")
                     return 0
                 if msg == WM_TIMER and wparam == TIMER_IDLE_CHECK_ID:
+                    watcher._update_media_keep_awake()
                     watcher._check_idle_sleep()
                     return 0
                 if msg == MSG_OVERLAY_GUARD:
@@ -812,6 +841,8 @@ class PiruSleepWatcher:
                 if msg == WM_WTSSESSION_CHANGE:
                     if wparam == WTS_SESSION_LOCK:
                         watcher._session_is_locked = True
+                        # 다음 감시 틱(최대 2초)까지 기다리지 않고 미디어 절전 방지 요청을 즉시 해제
+                        watcher._media.release()
                         if not watcher._away_started_at:
                             watcher._away_started_at = time.monotonic()
                     elif wparam == WTS_SESSION_UNLOCK:
@@ -929,6 +960,7 @@ class PiruSleepWatcher:
                 if self._hotkey_registered:
                     user32.UnregisterHotKey(None, HOTKEY_SLEEP_ID)
                 wtsapi32.WTSUnRegisterSessionNotification(hwnd)
+                self._media.close()  # 감시자가 끝나면 절전 방지 요청도 반드시 해제
                 if power_handle:
                     user32.UnregisterPowerSettingNotification(power_handle)
                 user32.DestroyWindow(hwnd)
