@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
 from core.config import BASE_DIR, settings
-from tools.boot_shell import session_locked
+from tools.boot_shell import session_locked, windows_exe
 
 if TYPE_CHECKING:
     from core.sleep_overlay_ui import OverlayEvent
@@ -233,6 +233,42 @@ def _query_powercfg_seconds(subgroup: str, setting_alias: str) -> tuple[int | No
     except Exception:
         pass
     return None, None
+
+
+def _power_requests_show_media(output: bytes) -> bool:
+    """DISPLAY 요청과 미디어 사유가 있는 EXECUTION 요청을 확인합니다."""
+    try:
+        text = output.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = output.decode("cp949", errors="replace")
+
+    section = ""
+    media_reasons = ("video wake lock", "playing audio", "webrtc has active peerconnections")
+    for raw_line in text.splitlines():
+        line = raw_line.strip().casefold()
+        if not line:
+            continue
+        if re.fullmatch(r"[\w \t]+:", line):
+            section = line[:-1].rstrip()
+        elif section in ("display", "디스플레이", "화면"):
+            if line.rstrip(".") not in ("none", "없습니다", "없음"):
+                return True
+        elif section in ("execution", "실행") and any(reason in line for reason in media_reasons):
+            return True
+    return False
+
+
+def _has_active_media_request() -> bool:
+    if os.name != "nt":
+        return False
+    try:
+        result = subprocess.run(
+            [windows_exe("powercfg.exe", system32=True), "/requests"],
+            capture_output=True, timeout=1.0, creationflags=_CREATE_NO_WINDOW,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0 and _power_requests_show_media(result.stdout or b"")
 
 
 def get_active_power_timeouts() -> Dict[str, int]:
@@ -566,6 +602,8 @@ class PiruSleepWatcher:
         standby_sec = int(cfg.get("standby_idle_sec") or 0)
         # Windows 절전 시간(예: AC 300초 / DC 180초)보다 10초 일찍 3초 눈 감기 연출 시작
         if standby_sec > 0 and idle >= max(2, standby_sec - 10):
+            if _has_active_media_request():
+                return
             self._idle_triggered_for_cycle = self.trigger_sleep_sequence(reason=f"idle_{int(idle)}s")
 
     def get_status(self) -> Dict[str, Any]:

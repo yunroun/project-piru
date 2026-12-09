@@ -302,7 +302,9 @@ class SleepOverlayTest(unittest.TestCase):
             "core.sleep_watcher.time.monotonic", return_value=1005.0,
         ) as clock, patch.object(watcher, "is_enabled", return_value=True), patch.object(
             watcher, "_refresh_timeouts_if_needed", return_value={"standby_idle_sec": 180},
-        ), patch.object(watcher, "trigger_sleep_sequence", return_value=True) as launch:
+        ), patch("core.sleep_watcher._has_active_media_request", return_value=False), patch.object(
+            watcher, "trigger_sleep_sequence", return_value=True,
+        ) as launch:
             watcher._check_idle_sleep()
             launch.assert_not_called()
             clock.return_value = 1170.0
@@ -649,12 +651,94 @@ class SleepOverlayTest(unittest.TestCase):
             "core.sleep_watcher._query_powercfg_seconds", return_value=(0, 180)
         ), patch("core.sleep_watcher.get_idle_seconds", return_value=170), patch.object(
             watcher, "is_enabled", return_value=True
-        ), patch.object(watcher, "trigger_sleep_sequence") as launch:
+        ), patch("core.sleep_watcher._has_active_media_request", return_value=False) as media, patch.object(
+            watcher, "trigger_sleep_sequence",
+        ) as launch:
             watcher._check_idle_sleep()
             launch.assert_not_called()
+            media.assert_not_called()
             ac.return_value = False
             watcher._check_idle_sleep()
             launch.assert_called_once_with(reason="idle_170s")
+
+    def test_power_requests_detect_display_and_execution_media_across_languages(self):
+        from core.sleep_watcher import _power_requests_show_media
+
+        for output, expected in (
+            ("DISPLAY:\r\n[PROCESS] browser.exe\r\nVideo Wake Lock\r\nSYSTEM:\r\n없습니다.\r\n"
+             "실행:\r\n[PROCESS] browser.exe\r\nPlaying audio\r\n", True),
+            ("DISPLAY:\n없습니다.\nSYSTEM:\n없습니다.\n실행:\n[PROCESS] browser.exe\nWebRTC has active PeerConnections\n", True),
+            ("DISPLAY:\nNone.\nEXECUTION:\n[PROCESS] browser.exe\nPlaying audio\n", True),
+            ("DISPLAY:\nNone.\nEXECUTION:\nVideo Wake Lock\n", True),
+            ("DISPLAY:\n[PROCESS] player.exe\nActive display request\nEXECUTION:\nNone.\n", True),
+            ("DISPLAY:\n없습니다.\nSYSTEM:\n없습니다.\nAWAYMODE:\n없습니다.\n실행:\n없습니다.\n", False),
+            ("DISPLAY:\nNone.\nSYSTEM:\n[DRIVER] Audio Driver\nPlaying audio\nEXECUTION:\nNone.\n", False),
+            ("DISPLAY:\nNone.\n실행:\n[PROCESS] updater.exe\nSoftware update\nPERFBOOST:\nPlaying audio\n", False),
+        ):
+            for encoding in ("cp949", "utf-8", "utf-8-sig"):
+                with self.subTest(output=output, encoding=encoding):
+                    self.assertEqual(_power_requests_show_media(output.encode(encoding)), expected)
+
+    def test_media_defers_idle_sleep_until_the_next_inactive_check(self):
+        from core import sleep_watcher
+
+        watcher = sleep_watcher.PiruSleepWatcher()
+        playing = "DISPLAY:\n없습니다.\n실행:\n[PROCESS] browser.exe\nWebRTC has active PeerConnections\n".encode("cp949")
+        idle = "DISPLAY:\n없습니다.\n실행:\n없습니다.\n".encode("cp949")
+        with (
+            patch.object(sleep_watcher, "os", SimpleNamespace(name="nt")),
+            patch.object(sleep_watcher.subprocess, "run", side_effect=[
+                subprocess.CompletedProcess([], 0, playing), subprocess.CompletedProcess([], 0, idle),
+            ]) as query,
+            patch.object(sleep_watcher, "get_idle_seconds", return_value=170.0),
+            patch.object(watcher, "is_enabled", return_value=True),
+            patch.object(watcher, "_refresh_timeouts_if_needed", return_value={"standby_idle_sec": 180}),
+            patch.object(watcher, "trigger_sleep_sequence", return_value=True) as launch,
+        ):
+            watcher._check_idle_sleep()
+            self.assertFalse(watcher._idle_triggered_for_cycle)
+            launch.assert_not_called()
+
+            watcher._check_idle_sleep()
+            launch.assert_called_once_with(reason="idle_170s")
+            self.assertTrue(watcher._idle_triggered_for_cycle)
+            self.assertEqual(query.call_count, 2)
+            self.assertEqual(query.call_args.args[0][1:], ["/requests"])
+
+    def test_power_requests_failure_preserves_existing_idle_sleep_decision(self):
+        from core import sleep_watcher
+
+        for failure in (subprocess.TimeoutExpired("powercfg", 1), OSError("mock access denied"),
+                        subprocess.CompletedProcess([], 1, b"DISPLAY:\nVideo Wake Lock\n")):
+            with self.subTest(failure=failure):
+                watcher = sleep_watcher.PiruSleepWatcher()
+                query = {"side_effect": failure} if isinstance(failure, Exception) else {"return_value": failure}
+                with (
+                    patch.object(sleep_watcher, "os", SimpleNamespace(name="nt")),
+                    patch.object(sleep_watcher.subprocess, "run", **query),
+                    patch.object(sleep_watcher, "get_idle_seconds", return_value=170.0),
+                    patch.object(watcher, "is_enabled", return_value=True),
+                    patch.object(watcher, "_refresh_timeouts_if_needed", return_value={"standby_idle_sec": 180}),
+                    patch.object(watcher, "trigger_sleep_sequence", return_value=True) as launch,
+                ):
+                    watcher._check_idle_sleep()
+                launch.assert_called_once_with(reason="idle_170s")
+
+    def test_manual_sleep_does_not_consult_media_requests(self):
+        from core import sleep_watcher
+
+        watcher = sleep_watcher.PiruSleepWatcher()
+        watcher._last_sleep_trigger_at = float("-inf")
+        with (
+            patch.object(watcher, "is_enabled", return_value=True),
+            patch.object(sleep_watcher, "session_locked", return_value=False),
+            patch.object(sleep_watcher, "boot_shell_active", return_value=False),
+            patch.object(sleep_watcher, "_has_active_media_request", return_value=True) as media,
+            patch.object(watcher, "_launch_overlay", return_value=True) as launch,
+        ):
+            self.assertTrue(watcher.trigger_sleep_sequence(reason="voice_command"))
+        media.assert_not_called()
+        launch.assert_called_once_with("sleep", preview=False)
 
 
 class NativeShellTest(unittest.TestCase):
