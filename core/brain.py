@@ -36,6 +36,7 @@ from core.presence import track_thinking
 from core import modes
 from core.llm_telemetry import CallMeter, llm_telemetry
 from core.permissions import permission_manager
+from core import script_gate
 from tools.registry import registry
 
 class ModelHealthManager:
@@ -377,7 +378,11 @@ class PiruBrain:
         """
         system_prompt = self._get_compact_emergency_prompt() if compact_prompt else self._get_augmented_system_prompt()
         messages = self._prepare_openai_messages(user_message, session_id, system_prompt)
-        openai_tools = registry.get_openai_tools()
+        # 비상 두뇌도 세션별 노출 규칙 적용 (script_runner는 기능 스위치 + PC 로컬 full 일 때만)
+        openai_tools = [
+            t for t in (registry.get_openai_tools() or [])
+            if script_gate.exposure_allowed(str(((t or {}).get("function") or {}).get("name", "")), session_id)
+        ]
         notices: List[str] = []
         tier_key = "tier3_ollama" if "Tier 3" in tier_name else "tier2_cloud"
 
@@ -445,7 +450,7 @@ class PiruBrain:
                             ledger.add(tool_name, tool_args, result_status(tool_result), result_summary(tool_result),
                                        mutating=mutating, untrusted=untrusted)
                             if untrusted:
-                                tool_result = wrap_untrusted(tool_result, limit=1200 if compact_prompt else 4000)
+                                tool_result = wrap_untrusted(tool_result, limit=1200 if compact_prompt else 4000, tool_name=tool_name)
                             if taints:
                                 tainted = True
 
@@ -858,12 +863,12 @@ class PiruBrain:
         print(f"\n[Dynamic Brain] 동적 모델 라인업: {ranked_models} (최우선: '{ranked_models[0]}')")
 
         # [Track 1] 다단계 ReAct 도구 루프 + 근거 장부 (core/agent_loop.py)
-        agent = AgentLoop(self._agent_loop_deps())
+        agent = AgentLoop(self._agent_loop_deps(session_id))
         if self.client:
             async for chunk in agent.run(
                 contents, user_message, session_id,
                 base_system_prompt=active_system_prompt,
-                active_tools=list(skill_route.active_tools),
+                active_tools=list(skill_route.active_tools) + script_gate.default_tools(session_id),
                 base_temperature=modes.mode_manager.temperature(0.7),
             ):
                 yield chunk
@@ -897,7 +902,7 @@ class PiruBrain:
         if episodic_memory.has_pending_batch():
             asyncio.create_task(episodic_memory.consolidate_pending(self._resilient_text_generate))
 
-    def _agent_loop_deps(self) -> AgentLoopDeps:
+    def _agent_loop_deps(self, session_id: str = "default") -> AgentLoopDeps:
         """Track 1 루프에 주입할 의존성. 모듈 전역(registry·게이트·텔레메트리)을 호출 시점에 참조합니다."""
         hm = self.health_manager
 
@@ -920,6 +925,7 @@ class PiruBrain:
             stage_action=lambda sid, name, args: safe_action_guard.stage_action(sid, name, args),
             tool_lookup=lambda name: (getattr(registry, "tools", {}) or {}).get(name),
             tool_search=_tool_search,
+            tool_allowed=lambda name: script_gate.exposure_allowed(name, session_id),
             call_name=settings.USER_CALL_NAME,
         )
 

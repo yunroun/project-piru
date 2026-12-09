@@ -7,6 +7,7 @@ tools/registry.py
 """
 
 import asyncio
+import hashlib
 import importlib
 import importlib.util
 import inspect
@@ -17,6 +18,34 @@ from typing import Any, Dict, List, Optional, Set
 from google.genai import types
 
 from tools.base import BaseTool
+
+# 로그에 평문으로 남기면 안 되는 인자
+# - 승인 토큰(_piru_approval 등 _piru_ 접두 키): 어떤 도구든 값 전체를 가림
+# - 스크립트 본문: script_runner 호출이거나 승인 토큰이 함께 온 호출이면 길이·해시 앞자리만 남김
+REDACTED = "<redacted>"
+SECRET_ARG_PREFIX = "_piru_"
+REDACT_ARGS_BY_TOOL: Dict[str, Set[str]] = {"script_runner": {"script"}}
+
+
+def redact_tool_args(tool_name: str, args: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """도구 호출 인자를 로그용으로 마스킹한 사본을 반환합니다 (원본은 바꾸지 않음)."""
+    if not isinstance(args, dict):
+        return {}
+    has_secret = any(str(k).startswith(SECRET_ARG_PREFIX) for k in args)
+    body_keys = REDACT_ARGS_BY_TOOL.get(tool_name, set()) | ({"script"} if has_secret else set())
+    masked: Dict[str, Any] = {}
+    for key, value in args.items():
+        if str(key).startswith(SECRET_ARG_PREFIX):
+            masked[key] = REDACTED
+        elif key in body_keys:
+            if isinstance(value, str):
+                digest = hashlib.sha256(value.encode("utf-8", errors="replace")).hexdigest()[:12]
+                masked[key] = f"{REDACTED} ({len(value)}자, sha256 {digest}…)"
+            else:
+                masked[key] = REDACTED
+        else:
+            masked[key] = value
+    return masked
 
 
 class ToolRegistry:
@@ -335,7 +364,7 @@ class ToolRegistry:
         ok = False
         result = {"status": "error"}
         try:
-            print(f"\n[Tool Execution] 피루가 도구를 실행합니다: '{tool_name}' (인자: {args})")
+            print(f"\n[Tool Execution] 피루가 도구를 실행합니다: '{tool_name}' (인자: {redact_tool_args(tool_name, args)})")
             result = await tool.execute(**args)
             ok = not (isinstance(result, dict) and str(result.get("status", "")).lower() in ("error", "failed", "fail"))
             return result

@@ -29,6 +29,7 @@ class PendingAction:
     tool_args: Dict[str, Any]
     preview_text: str
     created_at: float
+    bound_sha256: str = ""  # script_runner: 승인 게이트에 표시한 스크립트 SHA-256
 
 
 class SafeActionGuard:
@@ -41,6 +42,8 @@ class SafeActionGuard:
 
     def is_high_risk(self, tool_name: str, tool_args: Dict[str, Any]) -> bool:
         action = str((tool_args or {}).get("action", "")).lower()
+        if tool_name == "script_runner":  # 범용 스크립트는 인자와 무관하게 항상 승인 게이트
+            return True
         if tool_name == "boot_shell" and action in BOOT_POWER_LABELS:
             return True
         if tool_name == "boot_shell" and action in BOOT_POWER_LABELS:
@@ -79,6 +82,8 @@ class SafeActionGuard:
     def stage_action(self, session_id: str, tool_name: str, tool_args: Dict[str, Any], *,
                      calendar_title_plan: bool = False) -> str:
         """고위험/덮어쓰기 도구를 즉시 실행하지 않고 보류 큐에 등록한 뒤 확인 안내문을 반환합니다."""
+        if tool_name == "script_runner":
+            return self._stage_script(session_id, tool_args)
         action = str(tool_args.get("action", ""))
         if tool_name == "pc_controller" and action == "send_kakaotalk_message":
             target = tool_args.get("target", "(대상 미지정)")
@@ -191,6 +196,69 @@ class SafeActionGuard:
             return None
         return pending
 
+    def _stage_script(self, session_id: str, tool_args: Dict[str, Any]) -> str:
+        """script_runner 전용: 검증·정규화한 인자와 SHA-256을 묶어 보류하고 전문을 보여 줌"""
+        from core import script_gate
+
+        self._pending.pop(session_id, None)
+        allowed, reason = script_gate.session_allowed(session_id)
+        if not allowed:
+            return f"🔒 {reason}"
+        args, error = script_gate.normalize_request(tool_args)
+        if args is None:
+            return f"스크립트 실행 요청을 보류하지 않았습니다: {error}"
+        digest = script_gate.script_sha256(args["script"])
+        preview = script_gate.build_preview(args, digest)
+        self._pending[session_id] = PendingAction(
+            tool_name="script_runner",
+            tool_args=args,
+            preview_text=preview,
+            created_at=time.time(),
+            bound_sha256=digest,
+        )
+        return (
+            f"🛡️ **[안전 확인 게이트 · 스크립트 해시 결속]** 실행 전 전문 확인과 승인이 필요합니다.\n\n"
+            f"{preview}\n\n"
+            f"취소하시려면 **'취소'**라고 말씀해 주십시오."
+        )
+
+    async def _confirm_script(self, session_id: str, pending: PendingAction, user_message: str) -> Tuple[bool, str]:
+        from core import script_gate
+        from tools.registry import registry
+
+        normalized = (user_message or "").strip().lower().rstrip(".!?~")
+        if normalized in CANCEL_WORDS:
+            return True, "보류 중이던 스크립트 실행을 취소했습니다."
+        if not script_gate.is_confirm_phrase(user_message, pending.bound_sha256):
+            if normalized in CONFIRM_WORDS or normalized in ("승인", "approve"):
+                # '응/확인'만으로는 실행하지 않고 같은 보류를 유지 (남은 TTL 그대로)
+                self._pending[session_id] = pending
+                return True, (
+                    f"스크립트 실행은 해시 확인 문구가 필요합니다. "
+                    f"**'{script_gate.confirm_phrase(pending.bound_sha256)}'**라고 입력하시거나 '취소'라고 말씀해 주십시오."
+                )
+            return True, "승인 문구가 표시된 해시와 일치하지 않아 스크립트를 실행하지 않고 보류를 해제했습니다."
+
+        allowed, reason = script_gate.session_allowed(session_id)
+        if not allowed:
+            return True, f"🔒 {reason}"
+        args, error = script_gate.normalize_request(pending.tool_args)
+        if args is None or not pending.bound_sha256:
+            return True, f"보류된 스크립트 요청이 올바르지 않아 실행하지 않았습니다. {error}".strip()
+        if script_gate.script_sha256(args["script"]) != pending.bound_sha256:
+            return True, "⛔ 승인 게이트에 표시한 스크립트와 보류된 스크립트의 SHA-256이 다릅니다. 실행을 거부했습니다."
+
+        token = script_gate.approval_registry.issue(session_id, args["language"], pending.bound_sha256)
+        result = await registry.execute_tool("script_runner", {**args, script_gate.APPROVAL_KEY: token})
+        msg = (result.get("message") or result.get("summary") or str(result)) if isinstance(result, dict) else str(result)
+        failed = not isinstance(result, dict) or str(result.get("status", "")).lower() in ("error", "failed", "fail", "blocked")
+        header = (
+            "*(스크립트 실행 실패 또는 거부 → 'script_runner')*\n\n요청하신 스크립트를 실행하지 못했습니다."
+            if failed else
+            f"*(해시 결속 승인 완료 → 'script_runner' 실행, SHA-256 {pending.bound_sha256[:12]}…)*"
+        )
+        return True, f"{header}\n{msg}"
+
     def take_pending(self, session_id: str) -> Optional[PendingAction]:
         """확인 응답을 검증한 호출자가 보류 작업을 한 번만 소비합니다."""
         pending = self._get_valid_pending(session_id)
@@ -206,6 +274,8 @@ class SafeActionGuard:
         pending = self.take_pending(session_id)
         if not pending:
             return False, ""
+        if pending.tool_name == "script_runner":
+            return await self._confirm_script(session_id, pending, user_message)
 
         normalized = (user_message or "").strip().lower().rstrip(".!?~")
         if normalized in CONFIRM_WORDS:

@@ -27,14 +27,14 @@ SNIPPET_SPECS: List[Tuple[str, str, str, int]] = [
     ("datetime-class", "tools/plugins/datetime_tool.py", "class DateTimeTool(BaseTool):", 16),
     ("chat-request", "server.py", "class ChatRequest(BaseModel):", 4),
     ("gitignore", ".gitignore", "# Python & Environments", 15),
-    ("server-run", "server.py", 'if __name__ == "__main__":', 31),
-    ("health-route", "server.py", '@app.get("/health")', 8),
+    ("server-run", "server.py", 'if __name__ == "__main__":', 37),
+    ("health-route", "server.py", '@app.get("/health")', 11),
     # 본 강의
-    ("mount", "server.py", '    allow_headers=["Authorization", "Content-Type"],', 6),
-    ("chat", "server.py", '@app.post("/chat", dependencies=[Depends(verify_access_token)])', 19),
+    ("mount", "server.py", '    allow_headers=["Authorization", "Content-Type"],', 12),
+    ("chat", "server.py", '@app.post("/chat", dependencies=[Depends(verify_access_token)])', 23),
     ("ws-open", "server.py", "            function connectWebSocket() {", 10),
     ("ws-send", "server.py", "                // 웹소켓 메시지 전송", 4),
-    ("ws-thread", "server.py", '            user_msg = data.get("message", "").strip()', 5),
+    ("ws-thread", "server.py", '            user_msg = data.get("message", "").strip()', 14),
     ("ws-display", "server.py", '                    if (data.type === "stream_chunk") {', 18),
     ("collect", "core/brain.py", '    async def think_and_reply(self, user_message: str, session_id: str = "default") -> str:', 5),
     ("stream", "server.py", "            if user_msg:", 14),
@@ -50,9 +50,9 @@ SNIPPET_SPECS: List[Tuple[str, str, str, int]] = [
     ("execute", "tools/registry.py", '            print(f"\\n[Tool Execution] 피루가 도구를 실행합니다:', 11),
     ("clock", "tools/plugins/datetime_tool.py", "    async def execute(self, **kwargs) -> Dict[str, str]:", 11),
     ("briefing", "core/workflows/daily_briefing_flow.py", "        today_cal, tomorrow_cal, todos, weather, unread_emails, outing = await asyncio.gather(", 23),
-    ("gate-brain", "core/brain.py", 'yield perm["block_message"]', 18),
-    ("gate-confirm", "core/workflows/safe_action_guard.py", "        pending = self.take_pending(session_id)", 19),
-    ("permissions-check", "core/permissions.py", "    def check(", 25),
+    ("gate-brain", "core/agent_loop.py", "# [안전 2단계] ① 접점 권한 검사", 25),
+    ("gate-confirm", "core/workflows/safe_action_guard.py", "        pending = self.take_pending(session_id)", 31),
+    ("permissions-check", "core/permissions.py", "    def check(", 28),
     ("mcp-adapter", "core/mcp_client.py", "class MCPToolAdapter(BaseTool):", 47),
     ("worker", "core/subagents/manager.py", "        worker_cls = WORKER_CLASSES.get(worker_name)", 28),
     ("boot", "tools/boot_shell.py", "    escape = threading.Event()", 21),
@@ -72,8 +72,8 @@ SNIPPET_SPECS: List[Tuple[str, str, str, int]] = [
     ("archive-browser", "server.py", "            async function loadThreadMessages(threadId, focusMid) {", 9),
     ("archive-route", "server.py", '@app.get("/threads/{thread_id}/messages"', 4),
     ("archive-read", "core/conversation_archive.py", "    def get_messages(", 11),
-    ("config", "core/config.py", "# 프로젝트 루트 디렉터리 경로 (.env 파일 위치)", 12),
-    ("token", "server.py", "def verify_access_token(request: Request) -> None:", 11),
+    ("config", "core/config.py", "# 프로젝트 루트 디렉터리 경로 (.env 파일 위치)", 13),
+    ("token", "server.py", "def verify_access_token(request: Request) -> None:", 17),
     ("test", "tests/test_boot_shell.py", "def load_tests(loader, suite, pattern):", 20),
 ]
 
@@ -88,11 +88,9 @@ def extract_snippet(rel_path: str, anchor: str, count: int) -> Tuple[str, int, s
             break
     if start_idx is None:
         raise ValueError(f"Anchor not found in {rel_path}: {anchor!r}")
-    # 'execute' starts one line before print (try:), 'gate-brain' starts 2 lines before yield, 'boot' starts 2 lines before escape
+    # 'execute' starts one line before print (try:), 'boot' starts 2 lines before escape
     if rel_path == "tools/registry.py" and "Tool Execution" in anchor and start_idx > 0 and "try:" in lines[start_idx - 1]:
         start_idx -= 1
-    elif rel_path == "core/brain.py" and 'yield perm["block_message"]' in anchor and start_idx >= 2:
-        start_idx -= 2
     elif rel_path == "tools/boot_shell.py" and "escape = threading.Event()" in anchor and start_idx >= 2:
         start_idx -= 2
     chunk = lines[start_idx : start_idx + count]

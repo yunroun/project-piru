@@ -160,6 +160,10 @@ def classify_tool_risk(tool_name: str, tool_args: Optional[Dict[str, Any]] = Non
     args = tool_args or {}
     action = str(args.get("action", "")).strip().lower()
 
+    # 범용 스크립트 실행기는 인자와 무관하게 항상 고위험 (full 등급 + 아래 check의 pc_local 조건)
+    if t_name == "script_runner":
+        return "high_risk"
+
     if t_name in HIGH_RISK_TOOL_ACTIONS:
         if action in HIGH_RISK_TOOL_ACTIONS[t_name]:
             return "high_risk"
@@ -285,6 +289,16 @@ class PermissionManager:
         if tool_name == "permission_policy" and risk == "high_risk":
             allowed = surface == "pc_local"
             reason = "" if allowed else "권한 정책 변경은 보안상 PC 로컬(pc_local)에서만 수행할 수 있습니다."
+        elif (tool_name or "").strip().lower() == "script_runner":
+            # 기능 스위치(PIRU_SCRIPT_RUNNER) + PC 로컬 + full 세 조건을 모두 만족해야 함.
+            # 모바일·원격을 full로 올려도 허용하지 않음 (등급 승격으로 우회 불가)
+            from core.script_gate import is_enabled
+            if not is_enabled():
+                allowed, reason = False, "범용 스크립트 실행기는 꺼져 있습니다 (PIRU_SCRIPT_RUNNER=off)."
+            elif surface != "pc_local" or current_tier != "full":
+                allowed, reason = False, "범용 스크립트 실행은 PC 로컬(pc_local) 접점의 전체 권한(full)에서만 허용됩니다."
+            else:
+                allowed, reason = True, ""
         else:
             allowed = TIER_LEVELS.get(current_tier, 1) >= TIER_LEVELS.get(req_tier, 3)
             reason = "" if allowed else (
